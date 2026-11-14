@@ -967,6 +967,19 @@ def resolve_heat_row(event_id, heat, rows):
     return None
 
 
+def _next_row(current_row, rows):
+    """The schedule line after current_row. Prefers a later heat of the same
+    event: with two pools the schedule is one list sorted by start time, so
+    the very next line is often a heat of another event running in the other
+    pool at the same time. Only when the event has no heats left does it fall
+    back to the next line overall."""
+    later = sorted((r for r in rows if r["heat_order"] > current_row["heat_order"]),
+                   key=lambda x: x["heat_order"])
+    same_event = next((r for r in later
+                       if str(r["event_id"]) == str(current_row["event_id"])), None)
+    return same_event or (later[0] if later else None)
+
+
 def _next_action(current_row, next_row):
     """What the pool's finish-race button should do, for Companion:
     "NEXT HEAT" when the next schedule line is the same event, otherwise
@@ -1017,11 +1030,7 @@ def get_current_heat_state(meet_id):
             )
             next_row = None
             if match:
-                next_row = next(
-                    (r for r in sorted(rows, key=lambda x: x["heat_order"])
-                     if r["heat_order"] > match["heat_order"]),
-                    None
-                )
+                next_row = _next_row(match, rows)
             result[f"pool{pool_num}"] = {
                 "active": True,
                 "current_event": event_id,
@@ -1052,12 +1061,7 @@ def get_current_heat_state(meet_id):
             }
             continue
 
-        current_order = current_row["heat_order"]
-        next_row = next(
-            (r for r in sorted(rows, key=lambda x: x["heat_order"])
-             if r["heat_order"] > current_order),
-            None
-        )
+        next_row = _next_row(current_row, rows)
 
         result[f"pool{pool_num}"] = {
             "active": True,
