@@ -460,6 +460,15 @@ def set_heat_hidden(meet_id, event_id, heat, hidden, session=None):
     return n
 
 
+def set_heat_hidden_by_id(meet_id, schedule_id, hidden):
+    """Hide/unhide one schedule row by id. Returns rows changed."""
+    with get_write_conn() as conn:
+        n = conn.execute("UPDATE schedule SET hidden=? WHERE meet_id=? AND id=?",
+                         (1 if hidden else 0, meet_id, int(schedule_id))).rowcount
+    log.info(f"Heat {'hidden' if hidden else 'unhidden'}: meet={meet_id} schedule_id={schedule_id} rows={n}")
+    return n
+
+
 def get_hidden_heats(meet_id):
     with get_conn() as conn:
         return [dict(r) for r in conn.execute(
