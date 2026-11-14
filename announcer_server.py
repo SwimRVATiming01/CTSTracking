@@ -123,7 +123,7 @@ def _heat_count(meet_id, event_id, heat):
             return None
         heats = conn.execute(
             "SELECT DISTINCT heat FROM schedule WHERE meet_id=? AND event_id=? "
-            "AND session IS ?", (meet_id, str(event_id), row["session"])).fetchall()
+            "AND session IS ? AND COALESCE(hidden, 0)=0", (meet_id, str(event_id), row["session"])).fetchall()
     nums = [int(h["heat"]) for h in heats if str(h["heat"]).strip().isdigit()]
     return max(nums) if nums else None
 

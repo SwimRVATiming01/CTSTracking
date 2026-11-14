@@ -22,7 +22,7 @@ from version_info import get_git_version
 from database import (
     get_active_meet, get_all_meets, create_meet, set_active_meet,
     get_schedule, get_sessions, override_start_time, clear_override,
-    reorder_heats, add_manual_heat,
+    reorder_heats, add_manual_heat, set_heat_hidden, get_hidden_heats,
     get_race_dashboard, get_full_log, get_current_heat_state, resolve_heat_row,
     get_harvested_times, add_lane_post,
     add_manual_race_entry, update_race_entry,
@@ -409,6 +409,29 @@ DASHBOARD_HTML = """
   </div>
 </div>
 
+<!-- Hide Heat Modal -->
+<div id="hide-heat-overlay" class="modal-overlay">
+  <div class="modal-box">
+    <h2>&minus; Hide Heat</h2>
+    <div style="font-size:11px;color:#aaa;margin-bottom:8px;">Hidden heats drop out of the dashboard, next heat, Companion and the announcer. Nothing is deleted &mdash; unhide any time. A hidden heat that gets swum anyway still shows.</div>
+    <div class="modal-form">
+      <div>
+        <label>Event #</label>
+        <input id="hh-event" type="text" placeholder="e.g. 53">
+      </div>
+      <div>
+        <label>Heat #</label>
+        <input id="hh-heat" type="text" placeholder="e.g. 2">
+      </div>
+    </div>
+    <div id="hh-error" style="color:#ff6b6b;font-size:11px;min-height:16px;"></div>
+    <button class="modal-btn btn-add"     onclick="submitHideHeat()">Hide Heat</button>
+    <button class="modal-btn btn-dismiss" onclick="closeHideHeat()">Close</button>
+    <div style="margin-top:12px;font-size:12px;color:#ccc;">Hidden heats:</div>
+    <div id="hh-list" style="font-size:12px;"></div>
+  </div>
+</div>
+
 <!-- Sticky top: header + ETA bar + nav -->
 <div id="sticky-top">
   <header>
@@ -441,6 +464,7 @@ DASHBOARD_HTML = """
     <button class="view-btn" id="btn-peripherals" onclick="setView('peripherals')">Peripherals</button>
     <button class="view-btn" id="btn-settings" onclick="setView('settings')">Settings</button>
     <button class="view-btn" id="btn-add-heat" onclick="openAddHeat()" style="background:#1a3a1a;color:#6bff6b;">+ Add Heat</button>
+    <button class="view-btn" id="btn-hide-heat" onclick="openHideHeat()" style="background:#3a1a1a;color:#ff9b6b;">&minus; Hide Heat</button>
     <button class="view-btn" id="btn-restart"  onclick="restartServer()">Restart Server</button>
   </nav>
 </div>
@@ -1276,6 +1300,68 @@ function submitAddHeat() {
     }
   })
   .catch(() => { errEl.textContent = 'Request failed.'; });
+}
+
+// ---------------------------------------------------------------------------
+// HIDE HEAT MODAL
+// ---------------------------------------------------------------------------
+function openHideHeat() {
+  document.getElementById('hh-event').value = '';
+  document.getElementById('hh-heat').value  = '';
+  document.getElementById('hh-error').textContent = '';
+  loadHiddenHeats();
+  document.getElementById('hide-heat-overlay').classList.add('show');
+  document.getElementById('hh-event').focus();
+}
+
+function closeHideHeat() {
+  document.getElementById('hide-heat-overlay').classList.remove('show');
+}
+
+function loadHiddenHeats() {
+  fetch('/api/schedule/hidden').then(r => r.json()).then(data => {
+    const rows = data.rows || [];
+    document.getElementById('hh-list').innerHTML = rows.length
+      ? rows.map(r =>
+          '<div style="margin:3px 0;">Event ' + r.event_id + ' heat ' + r.heat +
+          (r.event_name ? ' <span style="color:#888;">' + r.event_name + '</span>' : '') +
+          ' <button class="modal-btn btn-dismiss" style="padding:1px 8px;margin-left:6px;" ' +
+          'data-e="' + r.event_id + '" data-h="' + r.heat + '" onclick="setHeatHidden(this.dataset.e, this.dataset.h, 0)">Unhide</button></div>'
+        ).join('')
+      : '<span style="color:#888;">none</span>';
+  });
+}
+
+function setHeatHidden(event, heat, hidden) {
+  const errEl = document.getElementById('hh-error');
+  return fetch('/api/schedule/hide', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({event_id: event, heat: heat, hidden: hidden})
+  })
+  .then(r => r.json())
+  .then(data => {
+    errEl.textContent = data.ok ? '' : (data.message || 'Failed.');
+    loadHiddenHeats();
+    loadDashboard();
+    return data.ok;
+  })
+  .catch(() => { errEl.textContent = 'Request failed.'; });
+}
+
+function submitHideHeat() {
+  const event = document.getElementById('hh-event').value.trim();
+  const heat  = document.getElementById('hh-heat').value.trim();
+  if (!event || !heat) {
+    document.getElementById('hh-error').textContent = 'Event # and Heat # are required.';
+    return;
+  }
+  setHeatHidden(event, heat, 1).then(ok => {
+    if (ok) {
+      document.getElementById('hh-event').value = '';
+      document.getElementById('hh-heat').value  = '';
+    }
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -2762,6 +2848,28 @@ def api_add_heat():
         data["heat"], data.get("projected_start"), data.get("heat_label"), data.get("heat_type")
     )
     return jsonify({"added": ok})
+
+
+@app.route("/api/schedule/hidden")
+def api_hidden_heats():
+    meet = get_active_meet()
+    return jsonify({"rows": get_hidden_heats(meet["meet_id"]) if meet else []})
+
+
+@app.route("/api/schedule/hide", methods=["POST"])
+def api_hide_heat():
+    """Hide (hidden=1, default) or unhide (hidden=0) a heat. Non-destructive."""
+    data = request.json or {}
+    meet = get_active_meet()
+    if not meet:
+        return jsonify({"ok": False, "message": "No active meet"}), 400
+    event_id, heat = str(data.get("event_id") or "").strip(), str(data.get("heat") or "").strip()
+    if not event_id or not heat:
+        return jsonify({"ok": False, "message": "Event # and Heat # are required."}), 400
+    n = set_heat_hidden(meet["meet_id"], event_id, heat, bool(data.get("hidden", 1)))
+    if not n:
+        return jsonify({"ok": False, "message": f"No heat found: event {event_id} heat {heat}"}), 404
+    return jsonify({"ok": True, "changed": n})
 
 
 @app.route("/api/race", methods=["POST"])

@@ -287,6 +287,7 @@ def init_db():
             "ALTER TABLE pending_dolphin ADD COLUMN dolphin_source_format TEXT NOT NULL DEFAULT 'do3'",
             "ALTER TABLE schedule ADD COLUMN session_report_imported_at TEXT",
             "ALTER TABLE checklist_items ADD COLUMN notes TEXT",
+            "ALTER TABLE schedule ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0",
             *DOLPHIN5_COLUMN_MIGRATIONS,
         ]:
             try:
@@ -445,6 +446,27 @@ def add_manual_heat(meet_id, session, event_id, event_name, heat,
     return True
 
 
+def set_heat_hidden(meet_id, event_id, heat, hidden, session=None):
+    """Hide or unhide a heat (non-destructive; the row stays in schedule).
+    Returns the number of rows changed (0 = no such heat)."""
+    q = "UPDATE schedule SET hidden=? WHERE meet_id=? AND event_id=? AND heat=?"
+    params = [1 if hidden else 0, meet_id, str(event_id).strip(), str(heat).strip()]
+    if session:
+        q += " AND session=?"
+        params.append(session)
+    with get_write_conn() as conn:
+        n = conn.execute(q, params).rowcount
+    log.info(f"Heat {'hidden' if hidden else 'unhidden'}: meet={meet_id} event={event_id} heat={heat} rows={n}")
+    return n
+
+
+def get_hidden_heats(meet_id):
+    with get_conn() as conn:
+        return [dict(r) for r in conn.execute(
+            "SELECT id, session, event_id, event_name, heat FROM schedule "
+            "WHERE meet_id=? AND hidden=1 ORDER BY heat_order", (meet_id,)).fetchall()]
+
+
 # ===========================================================================
 # RACE LOG
 # ===========================================================================
@@ -453,8 +475,12 @@ def add_manual_heat(meet_id, session, event_id, event_name, heat,
 POOL2_THRESHOLD = 2000
 
 
-def get_race_dashboard(meet_id, session=None, db_path=None):
+def get_race_dashboard(meet_id, session=None, db_path=None, include_hidden=False):
     """
+    - Hidden heats (schedule.hidden=1, e.g. combined into another heat) are
+      dropped unless include_hidden, so current/next-heat logic, Companion and
+      the announcer skip them. A hidden heat that has race data anyway stays in.
+
     Main dashboard query. Schedule rows joined with race_log data.
 
     - A 'gen' sourced race wins over any 'cts' (.oxps) race for the same event/heat,
@@ -473,6 +499,7 @@ def get_race_dashboard(meet_id, session=None, db_path=None):
             s.event_name,
             s.heat,
             s.heat_label,
+            COALESCE(s.hidden, 0) AS hidden,
             s.heat_type,
             s.session,
             s.heat_order,
@@ -576,6 +603,7 @@ def get_race_dashboard(meet_id, session=None, db_path=None):
                 "ALTER TABLE race_log ADD COLUMN dolphin_source_format TEXT NOT NULL DEFAULT 'do3'",
                 "ALTER TABLE pending_dolphin ADD COLUMN dolphin_source_format TEXT NOT NULL DEFAULT 'do3'",
                 "ALTER TABLE schedule ADD COLUMN session_report_imported_at TEXT",
+                "ALTER TABLE schedule ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0",
                 *DOLPHIN5_COLUMN_MIGRATIONS,
             ]:
                 try:
@@ -588,6 +616,9 @@ def get_race_dashboard(meet_id, session=None, db_path=None):
     else:
         with get_conn() as conn:
             rows = [dict(r) for r in conn.execute(query, params).fetchall()]
+
+    if not include_hidden:
+        rows = [r for r in rows if not r.get("hidden") or r.get("race_log_id") is not None]
 
     if not rows:
         return rows
