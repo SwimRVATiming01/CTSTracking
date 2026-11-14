@@ -90,6 +90,11 @@ INGEST_DOLPHIN5_XML_ENABLED = True
 # copy of the server so it can't drive the live Dolphin5 units.
 DOLPHIN5_TCP_ENABLED = True
 
+# PA announcer (announcer_server.py): whether the Companion announce button
+# speaks at server startup. Can be flipped any time via
+# POST /api/announcer/enabled?on=0|1; resets to this value on restart.
+ANNOUNCER_ENABLED = False
+
 # What the Dolphin5 AHK does in Meet Manager each heat, per pool: nothing at all
 # ("none" -- leave MM alone, e.g. while it restarts), Dolphin only, also pull
 # CTS times (F3), or pull CTS times and adjudicate (F3, ^K). Picked from the

@@ -3548,3 +3548,72 @@ def api_dolphin5_load_program_events(pool_num):
         return jsonify({"ok": False, "message": "Unknown pool"}), 400
     ok, message = dolphin5_events.load_program_events(pool_num)
     return jsonify({"ok": ok, "message": message}), (200 if ok else 409)
+
+
+# ---------------------------------------------------------------------------
+# PA ANNOUNCER  (announcer_server.py; helper runs on the PC wired to the PA)
+# ---------------------------------------------------------------------------
+
+import announcer_server
+
+
+@app.route("/api/announcer/heartbeat", methods=["POST"])
+def api_announcer_heartbeat():
+    announcer_server.record_heartbeat(request.remote_addr, request.json or {})
+    return jsonify({"ok": True, "enabled": announcer_server.is_enabled()})
+
+
+@app.route("/api/announcer/status")
+def api_announcer_status():
+    return jsonify({
+        "enabled": announcer_server.is_enabled(),
+        "ready": announcer_server.ready_word(),
+        "helper": announcer_server.helper_status(),
+        "last": announcer_server.last_announcement(),
+    })
+
+
+@app.route("/api/announcer/enabled", methods=["POST"])
+def api_announcer_enabled():
+    announcer_server.set_enabled(request.values.get("on", "1") not in ("0", "false", "off"))
+    return jsonify({"ok": True, "enabled": announcer_server.is_enabled()})
+
+
+def _announcer_pool():
+    """Pool from ?pool=, else from the calling Companion's IP, else pool 1."""
+    p = request.values.get("pool")
+    if p in ("1", "2"):
+        return int(p)
+    return companion_peers.pool_for_ip(request.remote_addr) or 1
+
+
+def _announcer_which():
+    return "next" if request.values.get("which") == "next" else "current"
+
+
+@app.route("/api/announcer/preview")
+def api_announcer_preview():
+    """What the announce button would say right now, without saying it."""
+    return jsonify(announcer_server.plan(_announcer_pool(), _announcer_which()))
+
+
+@app.route("/api/announcer/say", methods=["GET", "POST"])
+def api_announcer_say():
+    """Test: speak any text (?text=...)."""
+    try:
+        announcer_server.say_text((request.values.get("text") or "").strip()[:300])
+        return jsonify({"ok": True})
+    except Exception as e:
+        return jsonify({"ok": False, "error": str(e)}), 503
+
+
+@app.route("/api/companion/announce", methods=["GET", "POST"])
+def api_companion_announce():
+    """The Companion announce button. ?which=current (default) or next."""
+    return jsonify(announcer_server.announce(_announcer_pool(), _announcer_which()))
+
+
+@app.route("/api/companion/announcer_ready")
+def api_companion_announcer_ready():
+    """Bare word for a Companion button label: READY / OFFLINE / OFF / NO VOICE."""
+    return jsonify(announcer_server.ready_word())

@@ -12,3 +12,7 @@ snapshots/
 # PyInstaller build artifacts
 build/
 tmp_check.js
+
+# Announcer: Piper voice model and generated clips (rebuilt per README)
+announcer/voices/
+announcer/clips/
