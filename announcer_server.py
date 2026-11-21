@@ -11,8 +11,10 @@ and hands it to the helper:
                    "Event 12. Girls 13 and Over 200 Yard Individual Medley. Heat 1 of 5."
     later heats -> the helper's ready-made "Heat N." clip
 
-Never reads swimmer names. Letter heats (finals A/B/C) are skipped: finals
-always have a human announcer. Anything that can't be worked out is skipped
+Which heat: locked at each Reset (see on_reset), never guessed at the
+moment Announce is pressed. No lock, end of session, or a letter heat ->
+silent, and the starter says the heat. Never reads swimmer names. Letter
+heats (finals A/B/C) are skipped: finals always have a human announcer. Anything that can't be worked out is skipped
 too: silence on the PA is better than a wrong announcement.
 
 The music duck / volume up do NOT go through here: Companion sends those
@@ -90,7 +92,7 @@ def _send(path, **params):
     h = helper_status()
     if not h["online"]:
         raise RuntimeError("announcer helper is offline")
-    url = f"http://{h['ip']}:{h.get('port', 5060)}{path}"
+    url = f"http://{h['ip']}:{h.get('port', 5070)}{path}"
     data = json.dumps(params).encode() if params else b""
     req = urllib.request.Request(url, data=data, method="POST",
                                  headers={"Content-Type": "application/json"})
@@ -128,36 +130,114 @@ def _heat_count(meet_id, event_id, heat):
     return max(nums) if nums else None
 
 
-def plan(pool=1, which="current"):
-    """What would be said for this pool, without saying it.
-    Returns {"kind": "line"|"heat"|None, "text", "heat", "reason"}."""
+# ---------------------------------------------------------------------------
+# The locked heat: set at each Reset, read by Announce
+# ---------------------------------------------------------------------------
+# Measured over 1,146 Resets (2026-10-25 .. 11-21): at the moment of Reset
+# the pool's current heat is ALWAYS the heat that just finished; GEN7 moves
+# on 0-14 s later. So the heat to announce is worked out at Reset (the
+# schedule line after the one just swum) and locked, instead of guessing
+# "current" or "next" at the moment Announce is pressed.
+# Only a Reset changes it; each Reset recomputes it from GEN7's position,
+# so a double Reset or a wrong announcement fixes itself at the next Reset.
+# Single pool only (pool 1 workflow): one lock, set by whichever pool's
+# Companion sends the Reset.
+
+_LOCK_SQL = """CREATE TABLE IF NOT EXISTS announcer_lock (
+    id          INTEGER PRIMARY KEY CHECK (id = 1),
+    meet_id     TEXT,
+    pool        INTEGER,
+    from_event  TEXT,
+    from_heat   TEXT,
+    event_id    TEXT,       -- NULL = nothing to announce (stay silent)
+    heat        TEXT,
+    reason      TEXT,
+    set_at      TEXT
+)"""
+
+
+def _save_lock(**v):
+    with database.get_write_conn() as conn:
+        conn.execute(_LOCK_SQL)
+        conn.execute(
+            "INSERT OR REPLACE INTO announcer_lock "
+            "(id, meet_id, pool, from_event, from_heat, event_id, heat, reason, set_at) "
+            "VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (v.get("meet_id"), v.get("pool"), v.get("from_event"), v.get("from_heat"),
+             v.get("event_id"), v.get("heat"), v.get("reason"),
+             time.strftime("%Y-%m-%d %H:%M:%S")))
+
+
+def get_lock():
+    with database.get_conn() as conn:
+        if not conn.execute("SELECT 1 FROM sqlite_master WHERE name='announcer_lock'").fetchone():
+            return None
+        row = conn.execute("SELECT * FROM announcer_lock WHERE id=1").fetchone()
+    return dict(row) if row else None
+
+
+def on_reset(meet_id, pool, raw_heat, event_id, heat):
+    """Called for every Reset (Companion LaneIOString post). event_id/heat
+    is the pool's current heat at that moment = the heat just swum. Never
+    raises: a failure only means no lock, so Announce stays silent."""
+    try:
+        info = dict(meet_id=meet_id, pool=pool, from_event=event_id, from_heat=heat)
+        nxt, reason = None, None
+        if not meet_id or event_id is None or heat is None:
+            reason = "no current heat at Reset"
+        elif raw_heat is not None and re.fullmatch(r"[A-Za-z]", str(raw_heat).strip()):
+            reason = f"letter heat {raw_heat} (finals: human announcer)"
+        else:
+            rows = database.get_race_dashboard(meet_id)   # hidden heats already left out
+            cur = database.resolve_heat_row(event_id, heat, rows)
+            if not cur:
+                reason = f"event {event_id} heat {heat} not on the schedule"
+            else:
+                nxt = database._next_row(cur, rows)
+                if not nxt:
+                    reason = "end of schedule"
+                elif str(nxt.get("session")) != str(cur.get("session")):
+                    nxt, reason = None, "end of session (human announcer)"
+        if nxt:
+            _save_lock(**info, event_id=str(nxt["event_id"]), heat=str(nxt["heat"]),
+                       reason=None)
+            log.info(f"Announcer lock: E{event_id} H{heat} finished -> "
+                     f"next is E{nxt['event_id']} H{nxt['heat']}")
+        else:
+            _save_lock(**info, event_id=None, heat=None, reason=reason)
+            log.info(f"Announcer lock: E{event_id} H{heat} finished -> nothing ({reason})")
+    except Exception as e:
+        log.warning(f"Announcer lock failed at Reset: {e}")
+        try:
+            _save_lock(meet_id=meet_id, pool=pool, reason=f"error: {e}")
+        except Exception:
+            pass
+
+
+def plan(pool=1):
+    """What Announce would say right now, without saying it.
+    Returns {"kind": "line"|"heat"|None, "text", "heat", "event", "reason"}."""
     meet = database.get_active_meet()
     if not meet:
         return {"kind": None, "reason": "no active meet"}
-    state = database.get_current_heat_state(meet["meet_id"]).get(f"pool{pool}") or {}
-    if not state.get("active"):
-        return {"kind": None, "reason": f"pool {pool} has no current heat"}
+    lock = get_lock()
+    if not lock or lock.get("meet_id") != meet["meet_id"]:
+        return {"kind": None, "reason": "no Reset yet this meet"}
+    if not lock.get("event_id"):
+        return {"kind": None, "reason": lock.get("reason") or "nothing locked"}
 
-    if which == "next":
-        event_id, heat = state.get("next_event"), state.get("next_heat")
-    else:
-        event_id, heat = state.get("current_event"), state.get("current_heat")
-    if event_id is None or heat is None:
-        return {"kind": None, "reason": f"no {which} heat for pool {pool}"}
-
-    heat_s = str(heat).strip()
+    event_id, heat_s = lock["event_id"], str(lock["heat"]).strip()
     if not heat_s.isdigit():
-        return {"kind": None, "reason": f"heat {heat_s} is a letter heat (finals: human announcer)"}
+        return {"kind": None, "reason": f"heat {heat_s} is not a number"}
     n = int(heat_s)
     if n != 1:
-        return {"kind": "heat", "heat": n, "text": f"Heat {n}.",
-                "event": event_id}
+        return {"kind": "heat", "heat": n, "event": event_id, "text": f"Heat {n}."}
 
     with database.get_conn() as conn:
         row = conn.execute(
             "SELECT event_name FROM schedule WHERE meet_id=? AND event_id=? LIMIT 1",
             (meet["meet_id"], str(event_id))).fetchone()
-    name = spoken_event_name(row["event_name"] if row else state.get("current_event_name"))
+    name = spoken_event_name(row["event_name"] if row else "")
     if not name:
         return {"kind": None, "reason": f"event {event_id} has no name in the schedule"}
     count = _heat_count(meet["meet_id"], event_id, heat_s)
@@ -166,14 +246,29 @@ def plan(pool=1, which="current"):
             "text": f"Event {event_id}. {name}. {tail}"}
 
 
-def announce(pool=1, which="current"):
+def label_word(pool=1):
+    """Companion button label: what Announce would say, e.g. "ANN E10 H4"."""
+    if not _enabled:
+        return "ANN OFF"
+    if not helper_status()["online"]:
+        return "ANN OFFLINE"
+    try:
+        p = plan(pool)
+    except Exception:
+        return "ANN --"
+    if not p.get("kind"):
+        return "ANN --"
+    return f"ANN E{p['event']} H{p['heat']}"
+
+
+def announce(pool=1):
     """Say it. Returns the plan plus "ok"/"error". Never raises."""
     global _last
     try:
         if not _enabled:
             p = {"kind": None, "reason": "announcer is switched off"}
         else:
-            p = plan(pool, which)
+            p = plan(pool)
             if p["kind"] == "line":
                 _send("/say", text=p["text"])
             elif p["kind"] == "heat":
@@ -181,7 +276,7 @@ def announce(pool=1, which="current"):
         p["ok"] = p["kind"] is not None
     except Exception as e:
         p = {"kind": None, "ok": False, "error": str(e)}
-    p.update(pool=pool, which=which, at=time.strftime("%H:%M:%S"))
+    p.update(pool=pool, at=time.strftime("%H:%M:%S"))
     if p["ok"]:
         log.info(f"Announcer pool {pool}: {p['text']!r}")
     else:

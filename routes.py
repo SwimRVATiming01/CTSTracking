@@ -2998,6 +2998,9 @@ def api_companion_lanes():
     received = datetime.now().isoformat(timespec="milliseconds")
     post_id, lanes_off = add_lane_post(meet_id, received, ip, pool_num, lane_str, ev, ht)
     log.info(f"Lane post #{post_id} from {ip} (pool {pool_num}): '{lane_str}' -> off [{lanes_off}] stamped {ev}-{ht}")
+    if meet and pool_num:
+        raw = companion_state.get_fresh(pool_num)
+        announcer_server.on_reset(meet_id, pool_num, raw["heat"] if raw else None, ev, ht)
     return jsonify({"ok": True, "id": post_id, "pool": pool_num, "lanes_off": lanes_off,
                     "stamped_event": ev, "stamped_heat": ht})
 
@@ -3640,14 +3643,11 @@ def _announcer_pool():
     return companion_peers.pool_for_ip(request.remote_addr) or 1
 
 
-def _announcer_which():
-    return "next" if request.values.get("which") == "next" else "current"
-
-
 @app.route("/api/announcer/preview")
 def api_announcer_preview():
     """What the announce button would say right now, without saying it."""
-    return jsonify(announcer_server.plan(_announcer_pool(), _announcer_which()))
+    return jsonify(dict(announcer_server.plan(_announcer_pool()),
+                        lock=announcer_server.get_lock()))
 
 
 @app.route("/api/announcer/say", methods=["GET", "POST"])
@@ -3662,8 +3662,16 @@ def api_announcer_say():
 
 @app.route("/api/companion/announce", methods=["GET", "POST"])
 def api_companion_announce():
-    """The Companion announce button. ?which=current (default) or next."""
-    return jsonify(announcer_server.announce(_announcer_pool(), _announcer_which()))
+    """The Companion announce button: says the heat locked at the last Reset.
+    (An old ?which= in the button URL is ignored.)"""
+    return jsonify(announcer_server.announce(_announcer_pool()))
+
+
+@app.route("/api/companion/announce_label")
+def api_companion_announce_label():
+    """Label for the Announce button: "ANN E10 H4", or "ANN --" when it
+    would stay silent."""
+    return jsonify(announcer_server.label_word(_announcer_pool()))
 
 
 @app.route("/api/companion/announcer_ready")

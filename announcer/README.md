@@ -14,11 +14,15 @@ Runs on the PC whose sound goes to the PA (the Spotify PC). It ducks one program
 4. Optional: create `announcer.ini` to change settings (defaults shown):
    ```ini
    [announcer]
-   port = 5060
+   port = 5070
    duck_app = Spotify.exe
-   fade_seconds = 5
+   fade_down_seconds = 5
+   fade_up_seconds = 5
+   announce_duck_seconds = 0.3
+   announce_return_seconds = 1
    voice = voices\en_US-lessac-medium.onnx
    speech_volume = 1.0
+   speech_speed = 1.0
    ```
    On a test PC without Spotify, set `duck_app` to any program that plays sound (for example `chrome.exe` or `vlc.exe`).
 5. Run `python announcer_helper.py`. Allow it through Windows Firewall (Private networks) when asked. The first run makes the `Heat 1`–`Heat 40` clips in `clips\` (about a second).
@@ -27,12 +31,13 @@ Runs on the PC whose sound goes to the PA (the Spotify PC). It ducks one program
 
 | Button | URL |
 |---|---|
-| Duck (reset) | `http://<announcer-pc>:5060/duck` |
-| Volume up (clock 7 s) | `http://<announcer-pc>:5060/volume_up` |
-| Music up (safety) | `http://<announcer-pc>:5060/music_up` |
-| Announce | `http://<ctstracking>:5000/api/companion/announce` (add `?which=next` to announce the heat after GEN7's current one) |
+| Duck (reset) | `http://<announcer-pc>:5070/duck` |
+| Volume up (clock 7 s) | `http://<announcer-pc>:5070/volume_up` |
+| Music up (safety) | `http://<announcer-pc>:5070/music_up` |
+| Announce | `http://<ctstracking>:5000/api/companion/announce` (says the heat locked at the last Reset: the schedule line after the heat just swum; silent if none) |
+| Announce label | `http://<ctstracking>:5000/api/companion/announce_label` → `ANN E10 H4`, or `ANN --` when it would stay silent (poll into a custom variable) |
 | Ready label | `http://<ctstracking>:5000/api/companion/announcer_ready` → `READY` / `OFFLINE` / `OFF` / `NO VOICE` |
 
-Testing without Companion: open `http://<announcer-pc>:5060/status` in a browser, or `http://<announcer-pc>:5060/say?text=Testing one two` to hear it. On the server, `/api/announcer/preview` shows what Announce would say right now without speaking, and `/api/announcer/status` shows the helper's last check-in.
+Testing without Companion: open `http://<announcer-pc>:5070/status` in a browser, or `http://<announcer-pc>:5070/say?text=Testing one two` to hear it. On the server, `/api/announcer/preview` shows what Announce would say right now without speaking, and `/api/announcer/status` shows the helper's last check-in.
 
 The log is `announcer.log` in this folder.

@@ -19,8 +19,8 @@ can send them directly):
     /duck              fade the music to silent
     /volume_up         fade the music back to full
     /music_up          same as /volume_up (the "get me out of a stuck mute" button)
-    /say?text=...      speak this text
-    /heat?n=3          play the "Heat 3" clip
+    /say?text=...      duck the music, then speak this text
+    /heat?n=3          duck the music, then play the "Heat 3" clip
     /status            JSON: voice loaded, music app running, its volume, ...
 
 It also finds the CTSTracking server on its own (the same LAN broadcast
@@ -60,13 +60,17 @@ BASE_DIR = (os.path.dirname(sys.executable) if getattr(sys, "frozen", False)
 # ---------------------------------------------------------------------------
 
 DEFAULTS = {
-    "port": "5060",                     # HTTP port Companion / CTSTracking send to
+    "port": "5070",                     # HTTP port Companion / CTSTracking send to  (not 5060: Chrome blocks that port)
     "duck_app": "Spotify.exe",          # program whose volume gets ducked
-    "fade_seconds": "5",                # length of the fade down / up
+    "fade_down_seconds": "5",           # Reset duck: music to silent
+    "fade_up_seconds": "5",             # volume up / music up: back to full
+    "announce_duck_seconds": "0.3",     # announcement cuts the music (near-instant, no click)
+    "announce_return_seconds": "1",     # music back after an announcement outside a reset break
     "voice": r"voices\en_US-lessac-medium.onnx",
     "clips_dir": "clips",
     "max_heat_clip": "40",              # "Heat 2" .. "Heat N" clips made at startup
     "speech_volume": "1.0",             # 0.0-1.0, scales the generated audio
+    "speech_speed": "1.0",              # 1.0 = Piper's normal pace; lower = slower (e.g. 0.85)
     "discovery_port": "47200",          # CTSTracking's UDP discovery port
     "heartbeat_seconds": "10",
 }
@@ -85,11 +89,15 @@ def load_settings():
     return {
         "port": s.getint("port"),
         "duck_app": s["duck_app"].strip(),
-        "fade_seconds": max(0.0, s.getfloat("fade_seconds")),
+        "fade_down_seconds": max(0.0, s.getfloat("fade_down_seconds")),
+        "fade_up_seconds": max(0.0, s.getfloat("fade_up_seconds")),
+        "announce_duck_seconds": max(0.0, s.getfloat("announce_duck_seconds")),
+        "announce_return_seconds": max(0.0, s.getfloat("announce_return_seconds")),
         "voice": path("voice"),
         "clips_dir": path("clips_dir"),
         "max_heat_clip": s.getint("max_heat_clip"),
         "speech_volume": min(1.0, max(0.0, s.getfloat("speech_volume"))),
+        "speech_speed": min(2.0, max(0.5, s.getfloat("speech_speed"))),
         "discovery_port": s.getint("discovery_port"),
         "heartbeat_seconds": max(2, s.getint("heartbeat_seconds")),
     }
@@ -119,25 +127,79 @@ log.addHandler(_sh)
 
 class MusicDuck:
     """All Windows audio (COM) calls happen on this one thread. A new
-    command replaces whatever fade is running, so pressing "volume up"
-    in the middle of a fade-down simply turns it around (the old AHK
-    script finished the first fade afterwards and could end up muted)."""
+    command replaces whatever fade is running, from the current level, so
+    the last command always wins (the old AHK script finished the first
+    fade afterwards and could end up muted).
+
+    The "reset break" runs from /duck (Reset) to /volume_up (7 s clock) or
+    /music_up. An announcement always cuts the music first; during a break
+    the music stays down afterwards, outside a break it comes back on its
+    own. A volume up that arrives while the voice is talking is held until
+    the voice is done."""
 
     TICK = 0.05  # seconds between volume steps
 
-    def __init__(self, app_name, fade_seconds):
+    def __init__(self, app_name, fade_down, fade_up, announce_duck, announce_return):
         self.app_name = app_name.lower()
-        self.fade_seconds = fade_seconds
+        self.fade_down = fade_down
+        self.fade_up = fade_up
+        self.announce_duck = announce_duck
+        self.announce_return = announce_return
         self._cmds = queue.Queue()
+        self._flags = threading.Lock()
+        self.in_break = False
+        self.speaking = False
+        self._pending_up = False
         self.state = {"app_running": None, "volume": None, "target": None,
                       "last_command": None, "error": None}
+        self._silent = threading.Event()  # set once a duck has finished
         threading.Thread(target=self._run, daemon=True, name="duck").start()
 
-    def duck(self):
-        self._cmds.put(0.0)
+    def _fade(self, target, seconds, why):
+        self._silent.clear()
+        self._cmds.put((target, seconds, why))
 
-    def volume_up(self):
-        self._cmds.put(1.0)
+    def duck(self):
+        """Reset: slow fade to silent; the reset break starts."""
+        with self._flags:
+            self.in_break = True
+            self._pending_up = False
+        self._fade(0.0, self.fade_down, "duck (reset)")
+
+    def volume_up(self, why="volume up"):
+        """7 s clock / music up: the break ends, slow fade back to full.
+        Held until the voice is done if an announcement is playing."""
+        with self._flags:
+            self.in_break = False
+            if self.speaking:
+                self._pending_up = True
+                log.info(f"Music: {why} held until the announcement finishes")
+                return
+        self._fade(1.0, self.fade_up, why)
+
+    def announce_start(self):
+        with self._flags:
+            self.speaking = True
+        self._fade(0.0, self.announce_duck, "cut for announcement")
+
+    def announce_end(self, more_waiting):
+        with self._flags:
+            self.speaking = False
+            if more_waiting:
+                return  # another announcement plays straight after: stay down
+            if self._pending_up:
+                self._pending_up = False
+                secs, why = self.fade_up, "held volume up"
+            elif not self.in_break:
+                secs, why = self.announce_return, "back after announcement"
+            else:
+                return  # in a reset break: the 7 s clock brings it back
+        self._fade(1.0, secs, why)
+
+    def wait_silent(self, timeout):
+        """Block until the last duck has finished (or there is no music
+        program to duck). False if it timed out."""
+        return self._silent.wait(timeout)
 
     def _sessions(self):
         from pycaw.pycaw import AudioUtilities
@@ -159,12 +221,12 @@ class MusicDuck:
         vols = []
         while True:
             try:
-                new = self._cmds.get(timeout=self.TICK if target is not None else 1.0)
-                target = new
-                self.state["target"] = new
-                self.state["last_command"] = "duck" if new == 0.0 else "volume_up"
-                log.info(f"Music {'duck' if new == 0.0 else 'volume up'} requested")
-                step = 1.0 if self.fade_seconds <= 0 else self.TICK / self.fade_seconds
+                target, secs, why = self._cmds.get(
+                    timeout=self.TICK if target is not None else 1.0)
+                self.state["target"] = target
+                self.state["last_command"] = why
+                log.info(f"Music: {why} ({secs:g}s)")
+                step = 1.0 if secs <= 0 else self.TICK / secs
                 last_scan = 0.0  # rescan now
             except queue.Empty:
                 pass
@@ -178,6 +240,8 @@ class MusicDuck:
                     if target is not None:
                         log.warning(f"{self.app_name} has no sound session "
                                     "(not running or never played): nothing to fade")
+                        if target == 0.0:
+                            self._silent.set()  # nothing playing = already quiet
                         target = None
                     self.state["volume"] = None
                     continue
@@ -185,6 +249,8 @@ class MusicDuck:
                 if target is not None:
                     if abs(cur - target) <= step:
                         cur = target
+                        if target == 0.0:
+                            self._silent.set()
                         target = None
                         log.info(f"Music volume now {cur:.0%}")
                     else:
@@ -197,6 +263,7 @@ class MusicDuck:
                 self.state["error"] = str(e)
                 log.warning(f"Volume control error: {e}")
                 vols, last_scan, target = [], 0.0, None
+                self._silent.set()  # never hold an announcement on a volume error
                 time.sleep(1)
 
 
@@ -209,14 +276,18 @@ class Speaker:
     Only the newest request waits in line: a stale announcement queued
     behind a slow one is dropped, not read late."""
 
-    def __init__(self, voice_path, clips_dir, max_heat, volume):
+    def __init__(self, voice_path, clips_dir, max_heat, volume, speed):
         self.voice_path = voice_path
-        self.clips_dir = clips_dir
+        # One folder per voice + speed, so changing either remakes every clip
+        # instead of mixing old and new audio.
+        voice_name = os.path.splitext(os.path.basename(voice_path))[0]
+        self.clips_dir = os.path.join(clips_dir, f"{voice_name}_speed{speed:g}")
+        self.speed = speed
         self.max_heat = max_heat
         self.volume = volume
         self.voice = None
         self.voice_error = None
-        self.cache_dir = os.path.join(clips_dir, "cache")
+        self.cache_dir = os.path.join(self.clips_dir, "cache")
         self._jobs = queue.Queue(maxsize=1)
         self._lock = threading.Lock()   # Piper isn't promised to be thread-safe
         self.last_spoken = None
@@ -255,7 +326,9 @@ class Speaker:
         tmp = path + ".tmp"
         with self._lock, wave.open(tmp, "wb") as w:
             self.voice.synthesize_wav(text, w,
-                                      syn_config=SynthesisConfig(volume=self.volume))
+                                      syn_config=SynthesisConfig(
+                                          volume=self.volume,
+                                          length_scale=1.0 / self.speed))
         os.replace(tmp, path)
 
     def _text_wav(self, text):
@@ -302,6 +375,7 @@ class Speaker:
         while True:
             kind, val = self._jobs.get()
             try:
+                DUCK.announce_start()  # cut the music while the line is made
                 if kind == "heat":
                     path = self.heat_clip(val)
                     if not os.path.exists(path):
@@ -310,11 +384,15 @@ class Speaker:
                 else:
                     path = self._text_wav(val)
                     label = val
+                if not DUCK.wait_silent(DUCK.announce_duck + 2):
+                    log.warning("Music not silent in time, announcing anyway")
                 log.info(f"Playing: {label!r}")
                 winsound.PlaySound(path, winsound.SND_FILENAME)
                 self.last_spoken = {"text": label, "at": time.strftime("%H:%M:%S")}
             except Exception as e:
                 log.error(f"Announcement failed, staying silent: {e}")
+            finally:
+                DUCK.announce_end(more_waiting=not self._jobs.empty())
 
 
 # ===========================================================================
@@ -366,9 +444,12 @@ def _heartbeat_loop(status_fn):
 # HTTP
 # ===========================================================================
 
-DUCK = MusicDuck(SETTINGS["duck_app"], SETTINGS["fade_seconds"])
+DUCK = MusicDuck(SETTINGS["duck_app"], SETTINGS["fade_down_seconds"],
+                 SETTINGS["fade_up_seconds"], SETTINGS["announce_duck_seconds"],
+                 SETTINGS["announce_return_seconds"])
 SPEAKER = Speaker(SETTINGS["voice"], SETTINGS["clips_dir"],
-                  SETTINGS["max_heat_clip"], SETTINGS["speech_volume"])
+                  SETTINGS["max_heat_clip"], SETTINGS["speech_volume"],
+                  SETTINGS["speech_speed"])
 
 
 def status():
@@ -382,6 +463,7 @@ def status():
         "duck_app_running": DUCK.state["app_running"],
         "music_volume": DUCK.state["volume"],
         "last_music_command": DUCK.state["last_command"],
+        "in_reset_break": DUCK.in_break,
         "volume_error": DUCK.state["error"],
         "last_spoken": SPEAKER.last_spoken,
         "server": SERVER["address"],
@@ -418,7 +500,7 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/duck":
                 DUCK.duck()
             elif path in ("/volume_up", "/music_up"):
-                DUCK.volume_up()
+                DUCK.volume_up(path.strip("/").replace("_", " "))
             elif path == "/say":
                 text = (p.get("text") or "").strip()
                 if not text:
