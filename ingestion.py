@@ -948,12 +948,22 @@ def approve_schedule(scrub_races=True, append=False):
 
     if scrub_races:
         wipe_database()
+        create_meet(meet_id, meet_name, meet_date, set_active=True)
+    elif active:
+        # Keep = merge into the current meet: reuse its meet_id so existing
+        # race data stays joined to the new schedule, even if the uploaded
+        # program carries a different date (e.g. a multi-day meet program
+        # re-uploaded mid-meet). Use Scrub to start a separate meet.
+        meet_id = active["meet_id"]
+        with get_write_conn() as conn:
+            conn.execute("DELETE FROM schedule WHERE meet_id=?", (meet_id,))
+            conn.execute("UPDATE meets SET meet_name=? WHERE meet_id=?",
+                         (meet_name, meet_id))
     else:
         with get_write_conn() as conn:
             conn.execute("DELETE FROM schedule")
             conn.execute("DELETE FROM meets")
-
-    create_meet(meet_id, meet_name, meet_date, set_active=True)
+        create_meet(meet_id, meet_name, meet_date, set_active=True)
     result = import_schedule(filepath, meet_id)
 
     with _pending_schedule_lock:
