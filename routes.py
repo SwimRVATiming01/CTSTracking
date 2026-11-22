@@ -652,7 +652,7 @@ DASHBOARD_HTML = """
   </div>
 </div>
 
-<!-- Peripherals View (OBS + Dolphin5) -->
+<!-- Peripherals View (OBS + Companion + Dolphin5 + PA announcer) -->
 <div class="container" id="peripherals-view" style="display:none">
   <div class="peripherals-group-title">OBS</div>
   <div class="obs-panels">
@@ -796,40 +796,6 @@ DASHBOARD_HTML = """
   </div>
   <div id="companion-unassigned" style="font-size:11px;color:#ffb74d;max-width:700px;"></div>
 
-  <div class="peripherals-group-title">PA ANNOUNCER</div>
-  <div style="font-size:11px;color:#888;max-width:700px;">
-    Announcements: the Companion Announce button speaks the locked heat. Reset duck: the helper obeys Companion's
-    Reset duck and 7 s volume up; OFF leaves the music where it is (even if silent &mdash; use Music up).
-    The announcer always cuts and restores the music around its own announcements. Both switches survive restarts.
-  </div>
-  <div class="obs-panels">
-    <div class="obs-panel">
-      <div class="obs-panel-title">Switches</div>
-      <div class="obs-row"><label>Announcements</label>
-        <button class="obs-btn" id="ann-enabled-btn" onclick="annToggle('enabled')">--</button></div>
-      <div class="obs-row"><label>Reset duck</label>
-        <button class="obs-btn" id="ann-duck-btn" onclick="annToggle('reset_duck')">--</button></div>
-      <div class="obs-row">
-        <button class="obs-btn" onclick="annMusicUp()">Music up</button>
-        <button class="obs-btn" onclick="annTest()">Test voice</button>
-      </div>
-      <div class="obs-msg" id="ann-msg"></div>
-    </div>
-    <div class="obs-panel">
-      <div class="obs-panel-title">Helper (music PC)</div>
-      <div class="obs-status-row"><div class="obs-indicator"><span class="obs-dot off" id="ann-dot"></span><span id="ann-online" style="color:#888">--</span></div></div>
-      <div class="obs-row"><label>PC</label><span id="ann-pc" style="font-size:12px;color:#e0e0e0;">&#8212;</span></div>
-      <div class="obs-row"><label>Voice</label><span id="ann-voice" style="font-size:12px;color:#e0e0e0;">&#8212;</span></div>
-      <div class="obs-row"><label>Music</label><span id="ann-music" style="font-size:12px;color:#e0e0e0;">&#8212;</span></div>
-      <div class="obs-row"><label>Last spoken</label><span id="ann-spoken" style="font-size:12px;color:#e0e0e0;">&#8212;</span></div>
-    </div>
-    <div class="obs-panel">
-      <div class="obs-panel-title">Next announcement</div>
-      <div class="obs-row"><label>Button</label><span id="ann-label" style="font-size:12px;color:#e0e0e0;">&#8212;</span></div>
-      <div class="obs-row"><label>Lock</label><span id="ann-lock" style="font-size:12px;color:#e0e0e0;">&#8212;</span></div>
-    </div>
-  </div>
-
   <div class="peripherals-group-title">DOLPHIN5</div>
   <div class="obs-row">
     <label>TCP Control</label>
@@ -942,6 +908,40 @@ DASHBOARD_HTML = """
         </div>
       </div>
 
+  </div>
+
+  <div class="peripherals-group-title">PA ANNOUNCER</div>
+  <div style="font-size:11px;color:#888;max-width:700px;">
+    Announcements: the Companion Announce button speaks the locked heat. Reset duck: the helper obeys Companion's
+    Reset duck and 7 s volume up; OFF leaves the music where it is (even if silent &mdash; use Music up).
+    The announcer always cuts and restores the music around its own announcements. Both switches survive restarts.
+  </div>
+  <div class="obs-panels">
+    <div class="obs-panel">
+      <div class="obs-panel-title">Switches</div>
+      <div class="obs-row"><label>Announcements</label>
+        <button class="obs-btn" id="ann-enabled-btn" onclick="annToggle('enabled')">--</button></div>
+      <div class="obs-row"><label>Reset duck</label>
+        <button class="obs-btn" id="ann-duck-btn" onclick="annToggle('reset_duck')">--</button></div>
+      <div class="obs-row">
+        <button class="obs-btn" onclick="annMusicUp()">Music up</button>
+        <button class="obs-btn" onclick="annTest()">Test voice</button>
+      </div>
+      <div class="obs-msg" id="ann-msg"></div>
+    </div>
+    <div class="obs-panel">
+      <div class="obs-panel-title">Helper (music PC)</div>
+      <div class="obs-status-row"><div class="obs-indicator"><span class="obs-dot off" id="ann-dot"></span><span id="ann-online" style="color:#888">--</span></div></div>
+      <div class="obs-row"><label>PC</label><span id="ann-pc" style="font-size:12px;color:#e0e0e0;">&#8212;</span></div>
+      <div class="obs-row"><label>Voice</label><span id="ann-voice" style="font-size:12px;color:#e0e0e0;">&#8212;</span></div>
+      <div class="obs-row"><label>Music</label><span id="ann-music" style="font-size:12px;color:#e0e0e0;">&#8212;</span></div>
+      <div class="obs-row"><label>Last spoken</label><span id="ann-spoken" style="font-size:12px;color:#e0e0e0;">&#8212;</span></div>
+    </div>
+    <div class="obs-panel">
+      <div class="obs-panel-title">Next announcement</div>
+      <div class="obs-row"><label>Button</label><span id="ann-label" style="font-size:12px;color:#e0e0e0;">&#8212;</span></div>
+      <div class="obs-row"><label>Lock</label><span id="ann-lock" style="font-size:12px;color:#e0e0e0;">&#8212;</span></div>
+    </div>
   </div>
 </div>
 
