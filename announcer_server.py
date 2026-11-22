@@ -38,7 +38,34 @@ HELPER_STALE_SECONDS = 30   # no heartbeat for this long -> helper offline
 _lock = threading.Lock()
 _helper = None              # last heartbeat: {"ip", "last_seen", ...status}
 _last = None                # last announcement attempt, for the status view
-_enabled = getattr(config, "ANNOUNCER_ENABLED", True)
+_SETTINGS_SQL = """CREATE TABLE IF NOT EXISTS announcer_settings (
+    key   TEXT PRIMARY KEY,
+    value TEXT
+)"""
+
+
+def _get_setting(key, default):
+    """Saved on/off switch, or default if never set (or the DB is unreadable)."""
+    try:
+        with database.get_conn() as conn:
+            if not conn.execute("SELECT 1 FROM sqlite_master WHERE name='announcer_settings'").fetchone():
+                return default
+            row = conn.execute("SELECT value FROM announcer_settings WHERE key=?", (key,)).fetchone()
+        return default if row is None else row["value"] == "1"
+    except Exception:
+        return default
+
+
+def _put_setting(key, on):
+    with database.get_write_conn() as conn:
+        conn.execute(_SETTINGS_SQL)
+        conn.execute("INSERT OR REPLACE INTO announcer_settings (key, value) VALUES (?, ?)",
+                     (key, "1" if on else "0"))
+
+
+# Both switches are saved in the DB (Peripherals > Announcer) and survive a
+# restart; config.ANNOUNCER_ENABLED is only the starting value if never set.
+_enabled = _get_setting("enabled", getattr(config, "ANNOUNCER_ENABLED", True))
 
 
 # ---------------------------------------------------------------------------
@@ -52,7 +79,30 @@ def is_enabled():
 def set_enabled(on):
     global _enabled
     _enabled = bool(on)
+    _put_setting("enabled", _enabled)
     log.info(f"Announcer {'enabled' if _enabled else 'disabled'}")
+
+
+def reset_duck_enabled():
+    """Whether the helper obeys Companion's Reset duck / 7 s volume up.
+    The announcer's own cut/return before and after speaking is not affected."""
+    return _get_setting("reset_duck", True)
+
+
+def set_reset_duck(on):
+    """Save it, and tell the helper now rather than at its next check-in.
+    Off leaves the music where it is (it does not fade back up)."""
+    _put_setting("reset_duck", bool(on))
+    log.info(f"Announcer reset duck {'ON' if on else 'OFF'}")
+    try:
+        _send("/reset_duck", on=1 if on else 0)
+    except Exception as e:
+        log.info(f"Announcer reset duck: helper not told now ({e}); it picks it up at its next check-in")
+
+
+def music_up():
+    """The safety button: music back to full, whatever the switches say."""
+    _send("/music_up")
 
 
 # ---------------------------------------------------------------------------
@@ -138,8 +188,14 @@ def _heat_count(meet_id, event_id, heat):
 # on 0-14 s later. So the heat to announce is worked out at Reset (the
 # schedule line after the one just swum) and locked, instead of guessing
 # "current" or "next" at the moment Announce is pressed.
-# Only a Reset changes it; each Reset recomputes it from GEN7's position,
-# so a double Reset or a wrong announcement fixes itself at the next Reset.
+# Two refreshes per race, both "the schedule line after GEN7's current heat":
+#   - race clock 7 s (.119 Companion -> /api/companion/announce_refresh):
+#     mid-race, GEN7's current heat is the heat being swum. Sets the lock
+#     long before anyone can press Announce.
+#   - Reset (lanes post): current heat = the heat just swum. Normally the
+#     same answer; corrects the lock if something changed mid-race.
+# Each refresh recomputes from GEN7's position (never "previous + 1"), so a
+# double press or a wrong lock fixes itself at the next refresh.
 # Single pool only (pool 1 workflow): one lock, set by whichever pool's
 # Companion sends the Reset.
 
@@ -176,15 +232,40 @@ def get_lock():
     return dict(row) if row else None
 
 
-def on_reset(meet_id, pool, raw_heat, event_id, heat):
-    """Called for every Reset (Companion LaneIOString post). event_id/heat
-    is the pool's current heat at that moment = the heat just swum. Never
-    raises: a failure only means no lock, so Announce stays silent."""
+def _announce_next(cur, rows):
+    """The heat to announce after cur. Like database._next_row (later heat
+    of the same event first, else the next line), plus a safety net for
+    schedules that mix in heats that aren't ours -- e.g. a whole-meet
+    program with both days of a two-day meet sorted together by start time:
+      - skip any heat that already has a result (already swum);
+      - when moving to a new event, only take an event that hasn't started
+        (no results yet), and only its first heat.
+    """
+    started = {str(r["event_id"]) for r in rows if r.get("race_log_id") is not None}
+    later = sorted((r for r in rows if r["heat_order"] > cur["heat_order"]
+                    and r.get("race_log_id") is None),
+                   key=lambda r: r["heat_order"])
+    ev = str(cur["event_id"])
+    same = next((r for r in later if str(r["event_id"]) == ev), None)
+    if same:
+        return same
+    first_heat = {}
+    for r in sorted(rows, key=lambda r: r["heat_order"]):
+        first_heat.setdefault(str(r["event_id"]), r["heat_order"])
+    return next((r for r in later
+                 if str(r["event_id"]) not in started
+                 and r["heat_order"] == first_heat[str(r["event_id"])]), None)
+
+
+def on_reset(meet_id, pool, raw_heat, event_id, heat, source="Reset"):
+    """Recompute the lock from the pool's current heat (event_id/heat):
+    the heat just swum at Reset, the heat being swum at the race clock.
+    Never raises: a failure only means no lock, so Announce stays silent."""
     try:
         info = dict(meet_id=meet_id, pool=pool, from_event=event_id, from_heat=heat)
         nxt, reason = None, None
         if not meet_id or event_id is None or heat is None:
-            reason = "no current heat at Reset"
+            reason = f"no current heat at {source}"
         elif raw_heat is not None and re.fullmatch(r"[A-Za-z]", str(raw_heat).strip()):
             reason = f"letter heat {raw_heat} (finals: human announcer)"
         else:
@@ -193,25 +274,38 @@ def on_reset(meet_id, pool, raw_heat, event_id, heat):
             if not cur:
                 reason = f"event {event_id} heat {heat} not on the schedule"
             else:
-                nxt = database._next_row(cur, rows)
+                nxt = _announce_next(cur, rows)
                 if not nxt:
                     reason = "end of schedule"
                 elif str(nxt.get("session")) != str(cur.get("session")):
                     nxt, reason = None, "end of session (human announcer)"
         if nxt:
             _save_lock(**info, event_id=str(nxt["event_id"]), heat=str(nxt["heat"]),
-                       reason=None)
-            log.info(f"Announcer lock: E{event_id} H{heat} finished -> "
+                       reason=f"set by {source}")
+            log.info(f"Announcer lock ({source}): current E{event_id} H{heat} -> "
                      f"next is E{nxt['event_id']} H{nxt['heat']}")
         else:
             _save_lock(**info, event_id=None, heat=None, reason=reason)
-            log.info(f"Announcer lock: E{event_id} H{heat} finished -> nothing ({reason})")
+            log.info(f"Announcer lock ({source}): current E{event_id} H{heat} -> nothing ({reason})")
     except Exception as e:
-        log.warning(f"Announcer lock failed at Reset: {e}")
+        log.warning(f"Announcer lock failed at {source}: {e}")
         try:
             _save_lock(meet_id=meet_id, pool=pool, reason=f"error: {e}")
         except Exception:
             pass
+
+
+def refresh_from_clock(pool=1):
+    """Race clock 7 s: lock the heat after the one being swum right now."""
+    import companion_state
+    meet = database.get_active_meet()
+    if not meet:
+        return {"ok": False, "reason": "no active meet"}
+    state = database.get_current_heat_state(meet["meet_id"]).get(f"pool{pool}") or {}
+    raw = companion_state.get_fresh(pool)
+    ev, ht = (state.get("current_event"), state.get("current_heat")) if state.get("active") else (None, None)
+    on_reset(meet["meet_id"], pool, raw["heat"] if raw else None, ev, ht, source="race clock")
+    return {"ok": True, "lock": get_lock()}
 
 
 def plan(pool=1):

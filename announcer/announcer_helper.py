@@ -149,6 +149,11 @@ class MusicDuck:
         self._flags = threading.Lock()
         self.in_break = False
         self.speaking = False
+        # Reset duck / 7 s volume up from Companion. Off = those two commands
+        # are ignored and the music is left exactly where it is (even if
+        # silent). Set from CTSTracking (Peripherals); on until told otherwise.
+        # Music up and the announcer's own cut/return always work.
+        self.reset_control = True
         self._pending_up = False
         self.state = {"app_running": None, "volume": None, "target": None,
                       "last_command": None, "error": None}
@@ -159,8 +164,17 @@ class MusicDuck:
         self._silent.clear()
         self._cmds.put((target, seconds, why))
 
+    def set_reset_control(self, on, source):
+        on = bool(on)
+        if on != self.reset_control:
+            self.reset_control = on
+            log.info(f"Reset duck / volume up {'ON' if on else 'OFF'} (from {source})")
+
     def duck(self):
         """Reset: slow fade to silent; the reset break starts."""
+        if not self.reset_control:
+            log.info("Music: duck (reset) ignored, reset duck is OFF")
+            return
         with self._flags:
             self.in_break = True
             self._pending_up = False
@@ -168,7 +182,11 @@ class MusicDuck:
 
     def volume_up(self, why="volume up"):
         """7 s clock / music up: the break ends, slow fade back to full.
-        Held until the voice is done if an announcement is playing."""
+        Held until the voice is done if an announcement is playing.
+        "music up" (the safety button) works even with reset duck OFF."""
+        if why != "music up" and not self.reset_control:
+            log.info(f"Music: {why} ignored, reset duck is OFF")
+            return
         with self._flags:
             self.in_break = False
             if self.speaking:
@@ -433,7 +451,9 @@ def _heartbeat_loop(status_fn):
                 f"http://{server[0]}:{server[1]}/api/announcer/heartbeat",
                 data=json.dumps(status_fn()).encode(),
                 headers={"Content-Type": "application/json"}, method="POST")
-            urllib.request.urlopen(req, timeout=5).read()
+            reply = json.loads(urllib.request.urlopen(req, timeout=5).read() or b"{}")
+            if "reset_duck" in reply:
+                DUCK.set_reset_control(reply["reset_duck"], "CTSTracking")
         except Exception as e:
             log.info(f"Lost CTSTracking ({e}); searching again")
             server = None
@@ -467,6 +487,7 @@ def status():
         "music_volume": DUCK.state["volume"],
         "last_music_command": DUCK.state["last_command"],
         "in_reset_break": DUCK.in_break,
+        "reset_duck_enabled": DUCK.reset_control,
         "volume_error": DUCK.state["error"],
         "last_spoken": SPEAKER.last_spoken,
         "server": SERVER["address"],
@@ -504,6 +525,10 @@ class Handler(BaseHTTPRequestHandler):
                 DUCK.duck()
             elif path in ("/volume_up", "/music_up"):
                 DUCK.volume_up(path.strip("/").replace("_", " "))
+            elif path == "/reset_duck":
+                DUCK.set_reset_control(str(p.get("on", "1")).lower() not in ("0", "false", "off"),
+                                       self.client_address[0])
+                return self._reply(200, {"ok": True, "reset_duck": DUCK.reset_control})
             elif path == "/say":
                 text = (p.get("text") or "").strip()
                 if not text:

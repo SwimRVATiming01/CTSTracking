@@ -796,6 +796,40 @@ DASHBOARD_HTML = """
   </div>
   <div id="companion-unassigned" style="font-size:11px;color:#ffb74d;max-width:700px;"></div>
 
+  <div class="peripherals-group-title">PA ANNOUNCER</div>
+  <div style="font-size:11px;color:#888;max-width:700px;">
+    Announcements: the Companion Announce button speaks the locked heat. Reset duck: the helper obeys Companion's
+    Reset duck and 7 s volume up; OFF leaves the music where it is (even if silent &mdash; use Music up).
+    The announcer always cuts and restores the music around its own announcements. Both switches survive restarts.
+  </div>
+  <div class="obs-panels">
+    <div class="obs-panel">
+      <div class="obs-panel-title">Switches</div>
+      <div class="obs-row"><label>Announcements</label>
+        <button class="obs-btn" id="ann-enabled-btn" onclick="annToggle('enabled')">--</button></div>
+      <div class="obs-row"><label>Reset duck</label>
+        <button class="obs-btn" id="ann-duck-btn" onclick="annToggle('reset_duck')">--</button></div>
+      <div class="obs-row">
+        <button class="obs-btn" onclick="annMusicUp()">Music up</button>
+        <button class="obs-btn" onclick="annTest()">Test voice</button>
+      </div>
+      <div class="obs-msg" id="ann-msg"></div>
+    </div>
+    <div class="obs-panel">
+      <div class="obs-panel-title">Helper (music PC)</div>
+      <div class="obs-status-row"><div class="obs-indicator"><span class="obs-dot off" id="ann-dot"></span><span id="ann-online" style="color:#888">--</span></div></div>
+      <div class="obs-row"><label>PC</label><span id="ann-pc" style="font-size:12px;color:#e0e0e0;">&#8212;</span></div>
+      <div class="obs-row"><label>Voice</label><span id="ann-voice" style="font-size:12px;color:#e0e0e0;">&#8212;</span></div>
+      <div class="obs-row"><label>Music</label><span id="ann-music" style="font-size:12px;color:#e0e0e0;">&#8212;</span></div>
+      <div class="obs-row"><label>Last spoken</label><span id="ann-spoken" style="font-size:12px;color:#e0e0e0;">&#8212;</span></div>
+    </div>
+    <div class="obs-panel">
+      <div class="obs-panel-title">Next announcement</div>
+      <div class="obs-row"><label>Button</label><span id="ann-label" style="font-size:12px;color:#e0e0e0;">&#8212;</span></div>
+      <div class="obs-row"><label>Lock</label><span id="ann-lock" style="font-size:12px;color:#e0e0e0;">&#8212;</span></div>
+    </div>
+  </div>
+
   <div class="peripherals-group-title">DOLPHIN5</div>
   <div class="obs-row">
     <label>TCP Control</label>
@@ -1092,7 +1126,7 @@ function setView(v) {
   if (v === 'history') loadSnapshots();
   if (v === 'trends')  loadTrends();
   if (v === 'harvested') loadHarvestedTimes();
-  if (v === 'peripherals') { loadObsStatus(); loadDolphin5Status(); loadCompanionStatus(); }
+  if (v === 'peripherals') { loadObsStatus(); loadDolphin5Status(); loadCompanionStatus(); loadAnnouncerStatus(); }
   if (v === 'checklist') loadChecklist();
   if (v === 'settings') updateScheduleToggleButtons();
 }
@@ -2443,6 +2477,76 @@ function dolphin5Toggle() {
 }
 
 // ---------------------------------------------------------------------------
+// PA ANNOUNCER
+// ---------------------------------------------------------------------------
+
+let annState = {enabled: null, reset_duck: null};
+
+function _annBtn(id, on) {
+  const b = document.getElementById(id);
+  b.textContent = on ? 'ON' : 'OFF';
+  b.style.background = on ? '#1a4a1a' : '#4a1a1a';
+  b.style.color = on ? '#6bff6b' : '#ff6b6b';
+}
+
+function _annSet(id, text) { const el = document.getElementById(id); if (el) el.textContent = text; }
+
+function loadAnnouncerStatus() {
+  fetch('/api/announcer/status')
+    .then(r => r.json())
+    .then(d => {
+      annState.enabled = d.enabled; annState.reset_duck = d.reset_duck;
+      _annBtn('ann-enabled-btn', d.enabled);
+      _annBtn('ann-duck-btn', d.reset_duck);
+      const h = d.helper || {};
+      const dot = document.getElementById('ann-dot'), on = document.getElementById('ann-online');
+      if (h.online) {
+        dot.className = 'obs-dot ok'; on.textContent = 'Online (' + _agoText(Math.round(h.seconds_since_heard)) + ')'; on.style.color = '#6bff6b';
+      } else {
+        dot.className = 'obs-dot off'; on.style.color = '#f44336';
+        on.textContent = h.last_seen ? 'Offline (last ' + _agoText(Math.round(h.seconds_since_heard)) + ')' : 'Never heard from';
+      }
+      _annSet('ann-pc', h.ip ? (h.machine || '?') + ' ' + h.ip + ':' + h.port : '—');
+      _annSet('ann-voice', h.voice ? h.voice + ' at speed ' + h.speech_speed + (h.voice_loaded ? '' : ' (not loaded)') : (h.voice_loaded ? 'loaded' : '—'));
+      let music = '—';
+      if (h.online) {
+        if (h.volume_error) music = 'Error: ' + h.volume_error;
+        else if (!h.duck_app_running) music = h.duck_app + ' not playing';
+        else music = h.duck_app + ' at ' + Math.round((h.music_volume || 0) * 100) + '%' +
+          (h.in_reset_break ? ', reset break' : '') +
+          (h.reset_duck_enabled === false ? ', reset duck OFF on helper' : '');
+      }
+      _annSet('ann-music', music);
+      _annSet('ann-spoken', h.last_spoken ? h.last_spoken.at + '  ' + h.last_spoken.text : '—');
+      _annSet('ann-label', d.label || '—');
+      const L = d.lock;
+      _annSet('ann-lock', !L ? 'No Reset yet' :
+        (L.event_id ? 'E' + L.event_id + ' H' + L.heat : 'Nothing') +
+        ' (' + (L.reason || '') + (L.from_event ? ', after E' + L.from_event + ' H' + L.from_heat : '') + ', ' + (L.set_at || '').slice(11) + ')');
+    })
+    .catch(() => {});
+}
+
+function annToggle(which) {
+  const now = annState[which];
+  const url = which === 'enabled' ? '/api/announcer/enabled' : '/api/announcer/reset_duck';
+  if (now && !confirm(which === 'enabled'
+      ? 'Turn announcements OFF? The Announce button will stay silent.'
+      : 'Turn reset duck OFF? Companion Reset / 7 s will no longer move the music; it stays where it is now.')) return;
+  fetch(url + '?on=' + (now ? '0' : '1'), {method: 'POST'}).then(() => loadAnnouncerStatus());
+}
+
+function annMusicUp() {
+  fetch('/api/announcer/music_up', {method: 'POST'}).then(r => r.json())
+    .then(d => _annSet('ann-msg', d.ok ? 'Music up sent' : 'Failed: ' + d.error));
+}
+
+function annTest() {
+  fetch('/api/announcer/say?text=Testing', {method: 'POST'}).then(r => r.json())
+    .then(d => _annSet('ann-msg', d.ok ? 'Test sent' : 'Failed: ' + d.error));
+}
+
+// ---------------------------------------------------------------------------
 // COMPANION PEERS
 // ---------------------------------------------------------------------------
 
@@ -2522,7 +2626,7 @@ function poll() {
   else if (currentView === 'log') loadFullLog();
   else if (currentView === 'trends') loadTrends();
   else if (currentView === 'harvested') loadHarvestedTimes();
-  else if (currentView === 'peripherals') { loadObsStatus(); loadDolphin5Status(); loadCompanionStatus(); }
+  else if (currentView === 'peripherals') { loadObsStatus(); loadDolphin5Status(); loadCompanionStatus(); loadAnnouncerStatus(); }
   else if (currentView === 'checklist') loadChecklist();
   // history view is not auto-refreshed — it's read-only static data
 }
@@ -3616,17 +3720,36 @@ import announcer_server
 @app.route("/api/announcer/heartbeat", methods=["POST"])
 def api_announcer_heartbeat():
     announcer_server.record_heartbeat(request.remote_addr, request.json or {})
-    return jsonify({"ok": True, "enabled": announcer_server.is_enabled()})
+    return jsonify({"ok": True, "enabled": announcer_server.is_enabled(),
+                    "reset_duck": announcer_server.reset_duck_enabled()})
 
 
 @app.route("/api/announcer/status")
 def api_announcer_status():
     return jsonify({
         "enabled": announcer_server.is_enabled(),
+        "reset_duck": announcer_server.reset_duck_enabled(),
         "ready": announcer_server.ready_word(),
         "helper": announcer_server.helper_status(),
         "last": announcer_server.last_announcement(),
+        "lock": announcer_server.get_lock(),
+        "label": announcer_server.label_word(1),
     })
+
+
+@app.route("/api/announcer/reset_duck", methods=["POST"])
+def api_announcer_reset_duck():
+    announcer_server.set_reset_duck(request.values.get("on", "1") not in ("0", "false", "off"))
+    return jsonify({"ok": True, "reset_duck": announcer_server.reset_duck_enabled()})
+
+
+@app.route("/api/announcer/music_up", methods=["POST"])
+def api_announcer_music_up():
+    try:
+        announcer_server.music_up()
+        return jsonify({"ok": True})
+    except Exception as e:
+        return jsonify({"ok": False, "error": str(e)}), 503
 
 
 @app.route("/api/announcer/enabled", methods=["POST"])
@@ -3665,6 +3788,13 @@ def api_companion_announce():
     """The Companion announce button: says the heat locked at the last Reset.
     (An old ?which= in the button URL is ignored.)"""
     return jsonify(announcer_server.announce(_announcer_pool()))
+
+
+@app.route("/api/companion/announce_refresh", methods=["GET", "POST"])
+def api_companion_announce_refresh():
+    """Race clock 7 s (.119 Companion): lock the heat after the one being
+    swum. Always pool 1 for now (single-pool announcer)."""
+    return jsonify(announcer_server.refresh_from_clock(1))
 
 
 @app.route("/api/companion/announce_label")
