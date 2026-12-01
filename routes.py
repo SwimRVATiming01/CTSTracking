@@ -36,6 +36,7 @@ from ingestion import (
     ingest_schedule_file, get_session_report_notice, dismiss_session_report_notice,
 )
 import checklist
+import database
 
 log = logging.getLogger("cts_tracker")
 
@@ -968,7 +969,7 @@ let lastSession = null;
 // your last choice instead of resetting.
 let sessionGroupingOn = localStorage.getItem('sched_session_grouping') !== 'off';
 let sortMode = localStorage.getItem('sched_sort_mode') || 'walltime'; // 'walltime' | 'eventheat'
-let timeSource = localStorage.getItem('sched_time_source') || 'meetprogram'; // 'meetprogram' | 'sessionreport'
+let timeSource = 'meetprogram'; // server-wide setting, refreshed from /api/dashboard ('meetprogram' | 'sessionreport')
 // Auto-scroll is per screen (localStorage), never shared between users.
 let followPool = localStorage.getItem('sched_follow_pool') || 'off'; // 'off' | '1' | '2'
 let followLastKey = null;      // row we last centered; only scroll again when it changes
@@ -1072,10 +1073,16 @@ function toggleSortMode() {
 }
 
 function toggleTimeSource() {
-  timeSource = timeSource === 'meetprogram' ? 'sessionreport' : 'meetprogram';
-  localStorage.setItem('sched_time_source', timeSource);
-  updateScheduleToggleButtons();
-  renderScheduleRows();
+  const next = timeSource === 'meetprogram' ? 'sessionreport' : 'meetprogram';
+  if (!confirm('Switch Projected Time to ' + (next === 'meetprogram' ? 'Meet Program' : 'Session Report') +
+               ' for EVERY screen? (Also changes ahead/behind and the ETA.)')) return;
+  fetch('/api/settings/time-source?value=' + next, {method: 'POST'})
+    .then(r => r.json())
+    .then(d => {
+      if (d.ok) timeSource = d.value;
+      updateScheduleToggleButtons();
+      loadDashboard();
+    });
 }
 
 // Strips the redundant "Meet Program - " prefix MM exports carry on every
@@ -1323,6 +1330,10 @@ function loadDashboard() {
     .then(r => r.json())
     .then(data => {
       lastDashboardData = data;
+      if (data.time_source && data.time_source !== timeSource) {
+        timeSource = data.time_source;
+        updateScheduleToggleButtons();
+      }
       if (data.meet) {
         const raw = data.meet.meet_name || '';
         document.getElementById('meet-name').textContent = raw.replace(/\s*-\s*\d{1,2}\/\d{1,2}\/\d{4}\s+to\s+\d{1,2}\/\d{1,2}\/\d{4}\s*$/, '');
@@ -1407,11 +1418,9 @@ function heatDisplay(heat, heat_label) {
   return heat;
 }
 
-// The Session Report only gives one time per event (heat 1) — falls back to
-// the Meet Program's own effective_start for every other heat, and for heat 1
-// itself when no Session Report has been ingested yet.
+// The server already applies the time source (Session Report cascade) to
+// effective_start, so every screen and the ETA agree.
 function projectedTimeFor(row) {
-  if (timeSource === 'sessionreport' && row.session_report_start) return row.session_report_start;
   return row.effective_start;
 }
 
@@ -2805,7 +2814,21 @@ def api_dashboard():
         "session_etas": session_etas,
         "companion_p1": companion_p1,
         "companion_p2": companion_p2,
+        "time_source": database.get_time_source(),
     })
+
+
+@app.route("/api/settings/time-source", methods=["GET", "POST"])
+def api_time_source():
+    """Server-wide Projected Time source: 'meetprogram' | 'sessionreport'.
+    Drives the Projected column, ahead/behind and the ETA for every screen."""
+    if request.method == "POST":
+        v = (request.values.get("value") or (request.get_json(silent=True) or {}).get("value") or "").strip()
+        if v not in database.TIME_SOURCES:
+            return jsonify({"ok": False, "error": "value must be meetprogram or sessionreport"}), 400
+        database.set_setting("time_source", v)
+        log.info("Projected time source set to %s", v)
+    return jsonify({"ok": True, "value": database.get_time_source()})
 
 
 @app.route("/api/sessions")

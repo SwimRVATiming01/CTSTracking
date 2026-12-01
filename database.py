@@ -225,6 +225,13 @@ CREATE TABLE IF NOT EXISTS session_report_events (
     PRIMARY KEY (meet_id, event_id)
 );
 
+-- Server-wide settings, kept across restarts (key/value).
+CREATE TABLE IF NOT EXISTS app_settings (
+    key         TEXT PRIMARY KEY,
+    value       TEXT,
+    updated_at  TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
 CREATE TABLE IF NOT EXISTS companion_config (
     pool_num    INTEGER PRIMARY KEY,
     host        TEXT,
@@ -625,6 +632,9 @@ def get_race_dashboard(meet_id, session=None, db_path=None, include_hidden=False
     else:
         with get_conn() as conn:
             rows = [dict(r) for r in conn.execute(query, params).fetchall()]
+
+    if get_time_source() == "sessionreport":
+        _apply_session_report_cascade(rows)
 
     if not include_hidden:
         rows = [r for r in rows if not r.get("hidden") or r.get("race_log_id") is not None]
@@ -1505,6 +1515,77 @@ def save_ahk_import_mode(pool_num, mode):
                DO UPDATE SET mode=excluded.mode, updated_at=excluded.updated_at""",
             (pool_num, mode)
         )
+
+
+# ===========================================================================
+# APP SETTINGS (server-wide)
+# ===========================================================================
+
+TIME_SOURCES = ("meetprogram", "sessionreport")
+
+
+def get_setting(key, default=None):
+    with get_conn() as conn:
+        row = conn.execute("SELECT value FROM app_settings WHERE key=?", (key,)).fetchone()
+    return row["value"] if row and row["value"] is not None else default
+
+
+def set_setting(key, value):
+    with get_write_conn() as conn:
+        conn.execute(
+            """INSERT INTO app_settings (key, value, updated_at)
+               VALUES (?,?,datetime('now'))
+               ON CONFLICT(key)
+               DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at""",
+            (key, value)
+        )
+
+
+def get_time_source():
+    """'meetprogram' (default) or 'sessionreport'."""
+    try:
+        v = get_setting("time_source", "meetprogram")
+    except Exception:
+        return "meetprogram"
+    return v if v in TIME_SOURCES else "meetprogram"
+
+
+def _hhmm_to_min(t):
+    """'HH:MM' or 'HH:MM:SS' -> minutes after midnight (float), else None."""
+    if not t:
+        return None
+    try:
+        parts = [int(p) for p in str(t).strip().split(":")]
+        return parts[0] * 60 + parts[1] + (parts[2] / 60.0 if len(parts) > 2 else 0)
+    except (ValueError, IndexError):
+        return None
+
+
+def _apply_session_report_cascade(rows):
+    """Session Report time source: each heat's time = Session Report heat-1
+    time + (its Meet Program time - heat 1's Meet Program time). Breaks are
+    already inside the Session Report's printed times. A manual override_start
+    still wins. Events with no Session Report time keep Meet Program times.
+    Rewrites effective_start and delta_minutes in place; Meet Program values
+    stay in projected_start."""
+    anchors = {}  # event_id -> (sr_min, mp_min) from the row carrying session_report_start
+    for r in rows:
+        sr = _hhmm_to_min(r.get("session_report_start"))
+        mp = _hhmm_to_min(r.get("projected_start"))
+        if sr is not None and mp is not None and r["event_id"] not in anchors:
+            anchors[r["event_id"]] = (sr, mp)
+    for r in rows:
+        r["time_from_session_report"] = False
+        a = anchors.get(r["event_id"])
+        mp = _hhmm_to_min(r.get("projected_start"))
+        if not a or mp is None or r.get("override_start"):
+            continue
+        offset = a[0] - a[1]  # minutes the Session Report moves this event
+        new_min = mp + offset
+        r["effective_start"] = "%02d:%02d" % ((int(round(new_min)) // 60) % 24, int(round(new_min)) % 60)
+        r["time_from_session_report"] = True
+        if r.get("delta_minutes") is not None:
+            r["delta_minutes"] = round(r["delta_minutes"] - offset, 2)
 
 
 # ===========================================================================
