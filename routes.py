@@ -923,15 +923,15 @@ DASHBOARD_HTML = """
       <div class="obs-panel-title">Switches</div>
       <div class="obs-row"><label>Announcements</label>
         <button class="obs-btn" id="ann-enabled-btn" onclick="annToggle('enabled')">--</button></div>
-      <div class="ann-help">ON: Companion's Announce button speaks the locked heat over the PA. OFF: Announce stays silent.</div>
+      <div class="ann-help">ON: Companion's Announce button speaks the locked heat over the PA.<br>OFF: Announce stays silent.</div>
       <div class="obs-row"><label>Reset duck</label>
         <button class="obs-btn" id="ann-duck-btn" onclick="annToggle('reset_duck')">--</button></div>
-      <div class="ann-help">ON: Companion Reset fades the music out and the 7 s race clock brings it back. OFF: those are ignored and the music stays where it is.</div>
+      <div class="ann-help">ON: Companion Reset fades the music out and the 7 s race clock brings it back.<br>OFF: those are ignored and the music stays where it is.</div>
       <div class="obs-row">
         <button class="obs-btn" onclick="annMusicUp()">Music up</button>
         <button class="obs-btn" onclick="annTest()">Test voice</button>
       </div>
-      <div class="ann-help">Music up: brings the music back to full now (works even with Reset duck OFF). Test voice: says "Testing" over the PA.</div>
+      <div class="ann-help">Music up: brings the music back to full now (works even with Reset duck OFF).<br>Test voice: says "Testing" over the PA.</div>
       <div class="obs-msg" id="ann-msg"></div>
     </div>
     <div class="obs-panel">
@@ -955,7 +955,7 @@ DASHBOARD_HTML = """
         <button class="obs-btn" onclick="annLoadLocked()">Load locked heat</button>
         <button class="obs-btn" onclick="annManualLock()">Lock</button>
       </div>
-      <div class="ann-help">Load locked heat: copies the heat Announce will say now into the boxes, ready to adjust. Lock: makes the typed heat the next announcement (shows what it will say first).</div>
+      <div class="ann-help">Load locked heat: copies the heat Announce will say now into the boxes, ready to adjust.<br>Lock: makes the typed heat the next announcement (shows what it will say first).</div>
       <div class="obs-msg" id="ann-lock-msg"></div>
       <div class="ann-help">Replaced by the next race-clock refresh or Reset, like any lock.</div>
     </div>
