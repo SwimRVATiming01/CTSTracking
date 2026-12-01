@@ -312,6 +312,7 @@ DASHBOARD_HTML = """
     .obs-panel-title { font-size:13px; font-weight:bold; color:#c0a0ff; margin-bottom:10px; }
     .obs-section { background:#16213e; border:1px solid #0f3460; border-radius:6px; padding:12px; }
     .obs-section-title { font-size:10px; color:#888; letter-spacing:1px; margin-bottom:9px; }
+    .ann-help { font-size:11px; color:#888; margin:-2px 0 8px; max-width:340px; line-height:1.35; }
     .obs-row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-bottom:7px; }
     .obs-row:last-child { margin-bottom:0; }
     .obs-row label { color:#a0c4ff; font-size:11px; white-space:nowrap; min-width:60px; }
@@ -922,12 +923,15 @@ DASHBOARD_HTML = """
       <div class="obs-panel-title">Switches</div>
       <div class="obs-row"><label>Announcements</label>
         <button class="obs-btn" id="ann-enabled-btn" onclick="annToggle('enabled')">--</button></div>
+      <div class="ann-help">ON: Companion's Announce button speaks the locked heat over the PA. OFF: Announce stays silent.</div>
       <div class="obs-row"><label>Reset duck</label>
         <button class="obs-btn" id="ann-duck-btn" onclick="annToggle('reset_duck')">--</button></div>
+      <div class="ann-help">ON: Companion Reset fades the music out and the 7 s race clock brings it back. OFF: those are ignored and the music stays where it is.</div>
       <div class="obs-row">
         <button class="obs-btn" onclick="annMusicUp()">Music up</button>
         <button class="obs-btn" onclick="annTest()">Test voice</button>
       </div>
+      <div class="ann-help">Music up: brings the music back to full now (works even with Reset duck OFF). Test voice: says "Testing" over the PA.</div>
       <div class="obs-msg" id="ann-msg"></div>
     </div>
     <div class="obs-panel">
@@ -948,11 +952,12 @@ DASHBOARD_HTML = """
         <label>Heat</label><input id="ann-ht" class="obs-input obs-input-sm" type="text">
       </div>
       <div class="obs-row">
-        <button class="obs-btn" onclick="annLoadCurrent()">Load current</button>
+        <button class="obs-btn" onclick="annLoadLocked()">Load locked heat</button>
         <button class="obs-btn" onclick="annManualLock()">Lock</button>
       </div>
+      <div class="ann-help">Load locked heat: copies the heat Announce will say now into the boxes, ready to adjust. Lock: makes the typed heat the next announcement (shows what it will say first).</div>
       <div class="obs-msg" id="ann-lock-msg"></div>
-      <div style="font-size:11px;color:#888;">Replaced by the next race-clock refresh or Reset, like any lock.</div>
+      <div class="ann-help">Replaced by the next race-clock refresh or Reset, like any lock.</div>
     </div>
   </div>
 </div>
@@ -2540,6 +2545,7 @@ function loadAnnouncerStatus() {
       _annSet('ann-spoken', h.last_spoken ? h.last_spoken.at + '  ' + h.last_spoken.text : '—');
       _annSet('ann-label', d.label || '—');
       const L = d.lock;
+      annLastLock = L;
       _annSet('ann-lock', !L ? 'No Reset yet' :
         (L.event_id ? 'E' + L.event_id + ' H' + L.heat : 'Nothing') +
         ' (' + (L.reason || '') + (L.from_event ? ', after E' + L.from_event + ' H' + L.from_heat : '') + ', ' + (L.set_at || '').slice(11) + ')');
@@ -2556,13 +2562,16 @@ function annToggle(which) {
   fetch(url + '?on=' + (now ? '0' : '1'), {method: 'POST'}).then(() => loadAnnouncerStatus());
 }
 
-function annLoadCurrent() {
-  fetch('/api/announcer/current_heat').then(r => r.json()).then(d => {
-    if (d.event == null) { _annSet('ann-lock-msg', 'GEN7 current heat unknown'); return; }
-    document.getElementById('ann-ev').value = d.event;
-    document.getElementById('ann-ht').value = d.heat;
-    _annSet('ann-lock-msg', 'Loaded GEN7 current: E' + d.event + ' H' + d.heat);
-  });
+let annLastLock = null;
+
+// Fills the boxes with the heat Announce would say right now (the lock),
+// not GEN7's heat in the water -- the lock is always the NEXT heat.
+function annLoadLocked() {
+  const L = annLastLock;
+  if (!L || !L.event_id) { _annSet('ann-lock-msg', 'Nothing locked yet'); return; }
+  document.getElementById('ann-ev').value = L.event_id;
+  document.getElementById('ann-ht').value = L.heat;
+  _annSet('ann-lock-msg', 'Loaded locked heat: E' + L.event_id + ' H' + L.heat);
 }
 
 function annManualLock() {
