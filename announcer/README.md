@@ -22,7 +22,9 @@ Runs on the PC whose sound goes to the PA (the Spotify PC). It ducks one program
    announce_return_seconds = 1
    voice = voices\en_US-lessac-medium.onnx
    speech_volume = 1.0
-   speech_speed = 1.0
+   speech_speed = 1.0      # heat reads ("Heat 4.")
+   event_speed = 0.8       # event reads ("Event 12. ... Heat 1 of 5.")
+   event_pause = 0.4       # seconds of silence between parts of an event read
    ```
    On a test PC without Spotify, set `duck_app` to any program that plays sound (for example `chrome.exe` or `vlc.exe`).
 5. Run `python announcer_helper.py`. Allow it through Windows Firewall (Private networks) when asked. The first run makes the `Heat 1`–`Heat 40` clips in `clips\` (about a second).

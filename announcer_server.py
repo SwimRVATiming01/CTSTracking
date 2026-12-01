@@ -320,24 +320,79 @@ def plan(pool=1):
     if not lock.get("event_id"):
         return {"kind": None, "reason": lock.get("reason") or "nothing locked"}
 
-    event_id, heat_s = lock["event_id"], str(lock["heat"]).strip()
+    return describe(meet["meet_id"], lock["event_id"], lock["heat"])
+
+
+def describe(meet_id, event_id, heat):
+    """What would be said for this event/heat.
+    Returns {"kind": "line"|"heat"|None, "text", "heat", "event", "reason"}."""
+    heat_s = str(heat).strip()
     if not heat_s.isdigit():
         return {"kind": None, "reason": f"heat {heat_s} is not a number"}
     n = int(heat_s)
     if n != 1:
-        return {"kind": "heat", "heat": n, "event": event_id, "text": f"Heat {n}."}
+        return {"kind": "heat", "heat": n, "event": str(event_id), "text": f"Heat {n}."}
 
     with database.get_conn() as conn:
         row = conn.execute(
             "SELECT event_name FROM schedule WHERE meet_id=? AND event_id=? LIMIT 1",
-            (meet["meet_id"], str(event_id))).fetchone()
+            (meet_id, str(event_id))).fetchone()
     name = spoken_event_name(row["event_name"] if row else "")
     if not name:
         return {"kind": None, "reason": f"event {event_id} has no name in the schedule"}
-    count = _heat_count(meet["meet_id"], event_id, heat_s)
+    count = _heat_count(meet_id, event_id, heat_s)
     tail = f"Heat 1 of {count}." if count else "Heat 1."
-    return {"kind": "line", "heat": 1, "event": event_id,
+    return {"kind": "line", "heat": 1, "event": str(event_id),
             "text": f"Event {event_id}. {name}. {tail}"}
+
+
+def check_manual(event_id, heat):
+    """Preview a manual lock without setting it: what it would say, plus
+    warnings. "error" means it can't be locked (not on the schedule)."""
+    meet = database.get_active_meet()
+    if not meet:
+        return {"ok": False, "error": "no active meet"}
+    event_id, heat = str(event_id or "").strip(), str(heat or "").strip()
+    if not event_id or not heat:
+        return {"ok": False, "error": "enter an event and a heat"}
+    rows = database.get_race_dashboard(meet["meet_id"], include_hidden=True)
+    row = next((r for r in rows if str(r["event_id"]) == event_id
+                and str(r["heat"]) == heat), None)
+    if not row:
+        return {"ok": False, "error": f"event {event_id} heat {heat} is not on the schedule"}
+    warnings = []
+    if row.get("hidden"):
+        warnings.append("this heat is hidden")
+    if row.get("race_log_id") is not None:
+        warnings.append("this heat already has a result")
+    d = describe(meet["meet_id"], event_id, heat)
+    if not d.get("kind"):
+        return {"ok": False, "error": d.get("reason") or "nothing to say"}
+    return {"ok": True, "event": event_id, "heat": heat, "text": d["text"],
+            "warnings": warnings, "meet_id": meet["meet_id"]}
+
+
+def manual_lock(event_id, heat):
+    """Peripherals: lock this heat by hand. Same as an automatic lock --
+    the next race-clock refresh or Reset replaces it."""
+    c = check_manual(event_id, heat)
+    if c["ok"]:
+        _save_lock(meet_id=c["meet_id"], pool=1, event_id=c["event"], heat=c["heat"],
+                   reason="set manually")
+        log.info(f"Announcer lock (manual): E{c['event']} H{c['heat']}"
+                 + (f" ({', '.join(c['warnings'])})" if c["warnings"] else ""))
+    return c
+
+
+def current_heat(pool=1):
+    """GEN7's current event/heat for the pool, for "Load current"."""
+    meet = database.get_active_meet()
+    if not meet:
+        return None
+    s = database.get_current_heat_state(meet["meet_id"]).get(f"pool{pool}") or {}
+    if not s.get("active"):
+        return None
+    return {"event": s.get("current_event"), "heat": s.get("current_heat")}
 
 
 def label_word(pool=1):

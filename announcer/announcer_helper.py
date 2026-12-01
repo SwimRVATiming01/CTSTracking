@@ -50,7 +50,7 @@ import winsound
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from logging.handlers import RotatingFileHandler
 
-HELPER_VERSION = "0.1.0"
+HELPER_VERSION = "0.2.0"
 
 BASE_DIR = (os.path.dirname(sys.executable) if getattr(sys, "frozen", False)
             else os.path.dirname(os.path.abspath(__file__)))
@@ -70,7 +70,9 @@ DEFAULTS = {
     "clips_dir": "clips",
     "max_heat_clip": "40",              # "Heat 2" .. "Heat N" clips made at startup
     "speech_volume": "1.0",             # 0.0-1.0, scales the generated audio
-    "speech_speed": "1.0",              # 1.0 = Piper's normal pace; lower = slower (e.g. 0.85)
+    "speech_speed": "1.0",              # heat reads ("Heat 4."): 1.0 = Piper's normal pace; lower = slower
+    "event_speed": "0.8",               # event reads ("Event 12. Girls 100 free. Heat 1 of 5.")
+    "event_pause": "0.4",               # seconds of silence between the parts of an event read
     "discovery_port": "47200",          # CTSTracking's UDP discovery port
     "heartbeat_seconds": "10",
 }
@@ -98,6 +100,8 @@ def load_settings():
         "max_heat_clip": s.getint("max_heat_clip"),
         "speech_volume": min(1.0, max(0.0, s.getfloat("speech_volume"))),
         "speech_speed": min(2.0, max(0.5, s.getfloat("speech_speed"))),
+        "event_speed": min(2.0, max(0.5, s.getfloat("event_speed"))),
+        "event_pause": min(3.0, max(0.0, s.getfloat("event_pause"))),
         "discovery_port": s.getint("discovery_port"),
         "heartbeat_seconds": max(2, s.getint("heartbeat_seconds")),
     }
@@ -339,24 +343,43 @@ class Speaker:
 
     # -- generation ----------------------------------------------------------
 
-    def _synth(self, text, path):
+    def _synth(self, text, path, speed=None, pause=0.0):
+        """Write text to a WAV. Piper speaks sentence by sentence; `pause`
+        adds that many seconds of silence between sentences."""
         from piper import SynthesisConfig
+        cfg = SynthesisConfig(volume=self.volume, length_scale=1.0 / (speed or self.speed))
         tmp = path + ".tmp"
         with self._lock, wave.open(tmp, "wb") as w:
-            self.voice.synthesize_wav(text, w,
-                                      syn_config=SynthesisConfig(
-                                          volume=self.volume,
-                                          length_scale=1.0 / self.speed))
+            first = True
+            for chunk in self.voice.synthesize(text, syn_config=cfg):
+                if first:
+                    w.setframerate(chunk.sample_rate)
+                    w.setsampwidth(chunk.sample_width)
+                    w.setnchannels(chunk.sample_channels)
+                    first = False
+                elif pause > 0:
+                    n = int(chunk.sample_rate * pause)
+                    w.writeframes(b"\x00" * n * chunk.sample_width * chunk.sample_channels)
+                w.writeframes(chunk.audio_int16_bytes)
         os.replace(tmp, path)
+
+    @staticmethod
+    def is_event_line(text):
+        return text.strip().lower().startswith("event")
 
     def _text_wav(self, text):
         """WAV for this text, generated on first use and kept in clips\\cache."""
         import hashlib
-        name = hashlib.sha1(text.encode("utf-8")).hexdigest()[:16] + ".wav"
+        if self.is_event_line(text):
+            speed, pause = SETTINGS["event_speed"], SETTINGS["event_pause"]
+        else:
+            speed, pause = self.speed, 0.0
+        key = f"{speed:g}|{pause:g}|{text}"
+        name = hashlib.sha1(key.encode("utf-8")).hexdigest()[:16] + ".wav"
         path = os.path.join(self.cache_dir, name)
         if not os.path.exists(path):
             t = time.time()
-            self._synth(text, path)
+            self._synth(text, path, speed, pause)
             log.info(f"Generated in {time.time() - t:.2f}s: {text!r}")
         return path
 
@@ -481,6 +504,8 @@ def status():
         "voice_error": SPEAKER.voice_error,
         "voice": os.path.splitext(os.path.basename(SETTINGS["voice"]))[0],
         "speech_speed": SETTINGS["speech_speed"],
+        "event_speed": SETTINGS["event_speed"],
+        "event_pause": SETTINGS["event_pause"],
         "clips_folder": SPEAKER.clips_dir,
         "duck_app": SETTINGS["duck_app"],
         "duck_app_running": DUCK.state["app_running"],

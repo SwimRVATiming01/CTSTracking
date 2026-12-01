@@ -942,6 +942,17 @@ DASHBOARD_HTML = """
       <div class="obs-panel-title">Next announcement</div>
       <div class="obs-row"><label>Button</label><span id="ann-label" style="font-size:12px;color:#e0e0e0;">&#8212;</span></div>
       <div class="obs-row"><label>Lock</label><span id="ann-lock" style="font-size:12px;color:#e0e0e0;">&#8212;</span></div>
+      <div class="obs-section-title" style="margin-top:8px;">SET BY HAND</div>
+      <div class="obs-row">
+        <label>Event</label><input id="ann-ev" class="obs-input obs-input-sm" type="text">
+        <label>Heat</label><input id="ann-ht" class="obs-input obs-input-sm" type="text">
+      </div>
+      <div class="obs-row">
+        <button class="obs-btn" onclick="annLoadCurrent()">Load current</button>
+        <button class="obs-btn" onclick="annManualLock()">Lock</button>
+      </div>
+      <div class="obs-msg" id="ann-lock-msg"></div>
+      <div style="font-size:11px;color:#888;">Replaced by the next race-clock refresh or Reset, like any lock.</div>
     </div>
   </div>
 </div>
@@ -2545,6 +2556,29 @@ function annToggle(which) {
   fetch(url + '?on=' + (now ? '0' : '1'), {method: 'POST'}).then(() => loadAnnouncerStatus());
 }
 
+function annLoadCurrent() {
+  fetch('/api/announcer/current_heat').then(r => r.json()).then(d => {
+    if (d.event == null) { _annSet('ann-lock-msg', 'GEN7 current heat unknown'); return; }
+    document.getElementById('ann-ev').value = d.event;
+    document.getElementById('ann-ht').value = d.heat;
+    _annSet('ann-lock-msg', 'Loaded GEN7 current: E' + d.event + ' H' + d.heat);
+  });
+}
+
+function annManualLock() {
+  const ev = encodeURIComponent(document.getElementById('ann-ev').value.trim());
+  const ht = encodeURIComponent(document.getElementById('ann-ht').value.trim());
+  fetch('/api/announcer/lock_check?event=' + ev + '&heat=' + ht).then(r => r.json()).then(c => {
+    if (!c.ok) { _annSet('ann-lock-msg', 'Not locked: ' + c.error); return; }
+    const warn = c.warnings.length ? '  WARNING: ' + c.warnings.join(', ') + '.' : '';
+    if (!confirm('Lock E' + c.event + ' H' + c.heat + '? Announce will say: "' + c.text + '"' + warn)) return;
+    fetch('/api/announcer/lock?event=' + ev + '&heat=' + ht, {method: 'POST'}).then(r => r.json()).then(d => {
+      _annSet('ann-lock-msg', d.ok ? 'Locked E' + d.event + ' H' + d.heat : 'Not locked: ' + d.error);
+      loadAnnouncerStatus();
+    });
+  });
+}
+
 function annMusicUp() {
   fetch('/api/announcer/music_up', {method: 'POST'}).then(r => r.json())
     .then(d => _annSet('ann-msg', d.ok ? 'Music up sent' : 'Failed: ' + d.error));
@@ -3764,6 +3798,25 @@ def api_announcer_status():
 def api_announcer_reset_duck():
     announcer_server.set_reset_duck(request.values.get("on", "1") not in ("0", "false", "off"))
     return jsonify({"ok": True, "reset_duck": announcer_server.reset_duck_enabled()})
+
+
+@app.route("/api/announcer/lock_check")
+def api_announcer_lock_check():
+    """Peripherals: what a manual lock of ?event=&heat= would say, plus warnings."""
+    return jsonify(announcer_server.check_manual(request.values.get("event"),
+                                                 request.values.get("heat")))
+
+
+@app.route("/api/announcer/lock", methods=["POST"])
+def api_announcer_lock():
+    """Peripherals: lock ?event=&heat= by hand (replaced by the next refresh)."""
+    return jsonify(announcer_server.manual_lock(request.values.get("event"),
+                                                request.values.get("heat")))
+
+
+@app.route("/api/announcer/current_heat")
+def api_announcer_current_heat():
+    return jsonify(announcer_server.current_heat(1) or {})
 
 
 @app.route("/api/announcer/music_up", methods=["POST"])
