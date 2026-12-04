@@ -22,7 +22,8 @@ from version_info import get_git_version
 from database import (
     get_active_meet, get_all_meets, create_meet, set_active_meet,
     get_schedule, get_sessions, override_start_time, clear_override,
-    reorder_heats, add_manual_heat, set_heat_hidden, set_heat_hidden_by_id, get_hidden_heats,
+    reorder_heats, add_manual_heat, get_breaks, add_break, update_break, delete_break,
+    set_heat_hidden, set_heat_hidden_by_id, get_hidden_heats,
     get_race_dashboard, get_full_log, get_current_heat_state, resolve_heat_row,
     get_harvested_times, add_lane_post,
     add_manual_race_entry, update_race_entry,
@@ -167,6 +168,10 @@ DASHBOARD_HTML = """
 
     /* Session divider — sticks below the table header as its section scrolls by.
        Background/text match the column header (th) styling above. */
+    tr.break-row td { background:#1c1c14; color:#b8b090; font-style:italic; text-align:center;
+                      font-size:12px; padding:3px; }
+    tr.break-row button { font-size:10px; padding:0 6px; margin-left:6px; background:#2a2a20;
+                          color:#b8b090; border:1px solid #444; border-radius:3px; cursor:pointer; }
     tr.session-divider td { background: #0f3460; color: #a0c4ff; font-weight: bold;
         text-align: center; padding: 6px 10px; font-size: 14px;
         border-bottom: 1px solid #1e2a4a; white-space: nowrap;
@@ -411,6 +416,31 @@ DASHBOARD_HTML = """
   </div>
 </div>
 
+<!-- Break Modal (add / edit) -->
+<div id="break-overlay" class="modal-overlay">
+  <div class="modal-box">
+    <h2 id="br-title">+ Add Break</h2>
+    <div class="modal-form">
+      <div>
+        <label>After Event #</label>
+        <input id="br-event" type="text" placeholder="e.g. 8">
+      </div>
+      <div>
+        <label>Minutes</label>
+        <input id="br-minutes" type="text" placeholder="e.g. 10">
+      </div>
+      <div class="full-width">
+        <label>Label (optional)</label>
+        <input id="br-label" type="text" placeholder="e.g. Diving">
+      </div>
+    </div>
+    <div style="font-size:11px;color:#888;margin:4px 0;">Display only &mdash; heat times don't move. To shift times, add the break in Meet Manager and re-export.</div>
+    <div id="br-error" style="color:#ff6b6b;font-size:11px;min-height:16px;"></div>
+    <button class="modal-btn btn-add"     onclick="submitBreak()">Save</button>
+    <button class="modal-btn btn-dismiss" onclick="closeBreak()">Cancel</button>
+  </div>
+</div>
+
 <!-- Sticky top: header + ETA bar + nav -->
 <div id="sticky-top">
   <header>
@@ -472,8 +502,10 @@ DASHBOARD_HTML = """
   <div style="padding:8px 14px 4px; display:flex; gap:8px;">
     <button class="reorder-save" style="margin:0;" onclick="sortByEventHeat()">&#8597; Sort by Event &rarr; Heat</button>
     <button class="reorder-save" style="margin:0;background:#1a3a1a;color:#6bff6b;" onclick="openAddHeat()">+ Add Heat</button>
+    <button class="reorder-save" style="margin:0;background:#2a2a1a;color:#e0d080;" onclick="openBreak()">+ Break</button>
     <span style="font-size:11px;color:#888;align-self:center;">Hide drops a heat from the dashboard, next heat, Companion and announcer &mdash; nothing is deleted.</span>
   </div>
+  <div id="breaks-list" style="padding:4px 14px 8px;font-size:12px;"></div>
   <table>
     <thead>
       <tr>
@@ -1409,7 +1441,7 @@ function renderScheduleRows() {
   lastEventId = null;
   lastSession = null;
   document.getElementById('race-table').innerHTML =
-    rows.map(row => {
+    rows.map((row, idx) => {
       let html = '';
       if (sessionGroupingOn && row.session !== lastSession) {
         const sEta = sessionEtas[row.session];
@@ -1421,9 +1453,114 @@ function renderScheduleRows() {
           etaSpan + sessionLabel(row.session) + '</div></td></tr>';
         lastSession = row.session;
       }
-      return html + renderRow(row);
+      html += renderRow(row);
+      const nxt = rows[idx + 1];
+      if (!nxt || String(nxt.event_id) !== String(row.event_id))
+        html += breakRowsAfter(row.event_id, nxt);
+      return html;
     }).join('');
   followActiveRow();
+}
+
+// ---------------------------------------------------------------------------
+// BREAKS (display only; MM heat times already include them)
+// ---------------------------------------------------------------------------
+function breaksFor(eventId) {
+  return ((lastDashboardData && lastDashboardData.breaks) || [])
+    .filter(b => String(b.after_event_id) === String(eventId));
+}
+
+// "HH:MM" minus N minutes -> "HH:MM" (null if no time).
+function minusMinutes(hhmm, mins) {
+  const m = /^(\d{1,2}):(\d{2})/.exec(hhmm || '');
+  if (!m) return null;
+  let t = (+m[1] * 60 + +m[2] - mins + 1440) % 1440;
+  return String(Math.floor(t / 60)).padStart(2, '0') + ':' + String(t % 60).padStart(2, '0');
+}
+
+function breakText(b) {
+  return 'Break' + (b.label ? ' \u00b7 ' + escHtml(b.label) : '') + ' \u00b7 ' + b.minutes + ' min';
+}
+
+function escHtml(t) {
+  return String(t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+function breakRowsAfter(eventId, nextRow) {
+  return breaksFor(eventId).map(b => {
+    const est = nextRow ? minusMinutes(projectedTimeFor(nextRow), b.minutes) : null;
+    return '<tr class="break-row"><td colspan="16">\u2500\u2500 ' + breakText(b) +
+      (est ? ' \u00b7 ~' + est : '') + ' \u2500\u2500' +
+      '<button onclick="openBreak(' + b.id + ')">Edit</button>' +
+      '<button onclick="deleteBreak(' + b.id + ')">Delete</button></td></tr>';
+  }).join('');
+}
+
+let editingBreakId = null;
+
+function openBreak(id) {
+  const b = id ? ((lastDashboardData && lastDashboardData.breaks) || []).find(x => x.id === id) : null;
+  editingBreakId = b ? b.id : null;
+  document.getElementById('br-title').textContent = b ? 'Edit Break' : '+ Add Break';
+  document.getElementById('br-event').value   = b ? b.after_event_id : '';
+  document.getElementById('br-minutes').value = b ? b.minutes : '';
+  document.getElementById('br-label').value   = b ? (b.label || '') : '';
+  document.getElementById('br-error').textContent = '';
+  document.getElementById('break-overlay').classList.add('show');
+  document.getElementById('br-event').focus();
+}
+
+function closeBreak() {
+  document.getElementById('break-overlay').classList.remove('show');
+}
+
+function afterBreakChange() {
+  loadDashboard().then(() => { if (currentView === 'reorder') renderBreaksList(); });
+}
+
+function submitBreak() {
+  const errEl = document.getElementById('br-error');
+  fetch('/api/schedule/break', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({
+      id: editingBreakId,
+      after_event_id: document.getElementById('br-event').value.trim(),
+      minutes: document.getElementById('br-minutes').value.trim(),
+      label: document.getElementById('br-label').value.trim()
+    })
+  })
+  .then(r => r.json())
+  .then(data => {
+    if (data.ok) { closeBreak(); afterBreakChange(); }
+    else errEl.textContent = data.message || 'Failed to save break.';
+  })
+  .catch(() => { errEl.textContent = 'Request failed.'; });
+}
+
+function deleteBreak(id) {
+  if (!confirm('Delete this break?')) return;
+  fetch('/api/schedule/break/delete', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({id: id})
+  })
+  .then(r => r.json())
+  .then(data => { if (data.ok) afterBreakChange(); else alert('Failed to delete break.'); })
+  .catch(() => alert('Request failed.'));
+}
+
+function renderBreaksList() {
+  const el = document.getElementById('breaks-list');
+  const breaks = (lastDashboardData && lastDashboardData.breaks) || [];
+  if (!breaks.length) { el.innerHTML = '<span style="color:#666;">No breaks.</span>'; return; }
+  el.innerHTML = '<b style="color:#b8b090;">Breaks:</b> ' + breaks.map(b =>
+    '<span style="display:inline-block;margin:2px 10px 2px 0;color:#b8b090;">After Ev ' +
+    escHtml(b.after_event_id) + ' \u00b7 ' + breakText(b) +
+    (b.source === 'session_report' ? ' <span style="color:#666;">(Session Report)</span>' : '') +
+    ' <button class="reorder-save" style="margin:0;padding:0 6px;" onclick="openBreak(' + b.id + ')">Edit</button>' +
+    ' <button class="reorder-save" style="margin:0;padding:0 6px;background:#3a1a1a;color:#ff9b6b;" onclick="deleteBreak(' + b.id + ')">Delete</button></span>'
+  ).join('');
 }
 
 // Returns "3 · A" when heat_label ends with a final letter, otherwise just heat number.
@@ -1627,6 +1764,9 @@ function loadReorderView() {
         hidden:     !!r.hidden,
       }));
       renderReorderTable();
+      if (!lastDashboardData) lastDashboardData = {rows: [], breaks: []};
+      lastDashboardData.breaks = data.breaks || [];
+      renderBreaksList();
     });
 }
 
@@ -2858,6 +2998,7 @@ def api_dashboard():
         "companion_p1": companion_p1,
         "companion_p2": companion_p2,
         "time_source": database.get_time_source(),
+        "breaks":      get_breaks(meet["meet_id"]),
     })
 
 
@@ -2958,6 +3099,38 @@ def api_add_heat():
         data["heat"], data.get("projected_start"), data.get("heat_label"), data.get("heat_type")
     )
     return jsonify({"added": ok})
+
+
+@app.route("/api/schedule/break", methods=["POST"])
+def api_save_break():
+    """Add (no id) or edit (id given) a break. Body: after_event_id, minutes, label."""
+    data = request.json or {}
+    meet = get_active_meet()
+    if not meet:
+        return jsonify({"ok": False, "message": "No active meet"}), 400
+    ev = str(data.get("after_event_id") or "").strip()
+    try:
+        minutes = int(data.get("minutes"))
+    except (TypeError, ValueError):
+        minutes = 0
+    if not ev or minutes <= 0:
+        return jsonify({"ok": False, "message": "Event # and minutes (> 0) are required."}), 400
+    label = (data.get("label") or "").strip() or None
+    if data.get("id"):
+        ok = update_break(meet["meet_id"], data["id"], ev, minutes, label) > 0
+    else:
+        session = next((r["session"] for r in get_schedule(meet["meet_id"]) if str(r["event_id"]) == ev), None)
+        ok = bool(add_break(meet["meet_id"], ev, minutes, label, session=session))
+    return jsonify({"ok": ok})
+
+
+@app.route("/api/schedule/break/delete", methods=["POST"])
+def api_delete_break():
+    data = request.json or {}
+    meet = get_active_meet()
+    if not meet:
+        return jsonify({"ok": False, "message": "No active meet"}), 400
+    return jsonify({"ok": delete_break(meet["meet_id"], data.get("id")) > 0})
 
 
 @app.route("/api/schedule/hidden")

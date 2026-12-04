@@ -739,7 +739,8 @@ def _parse_session_report(filepath):
     Parse a Session Report CSV into {event_id: {"session": label, "starts_at": "HH:MM"|None}}.
     Session Reports cover potentially several sessions in one file, each
     introduced by a "Session: N   <name>" row; every event row until the next
-    such row belongs to that session. Break rows (no event number) are skipped.
+    such row belongs to that session. Break rows (no event number) are skipped
+    here and read by _parse_session_report_breaks.
     "starts_at" is the event's own single projected time (first heat only —
     the Session Report has no per-heat breakdown), converted to 24h to match
     projected_start/override_start's existing format.
@@ -770,7 +771,34 @@ def _parse_session_report(filepath):
     return events
 
 
-def _apply_session_map(events, meet_id, filename):
+def _parse_session_report_breaks(filepath):
+    """Break rows from a Session Report: blank event number, name like
+    "  Break: 10 Minutes:". Each becomes a break after the event listed just
+    before it. Returns [{"after_event_id", "minutes", "label", "session"}]."""
+    breaks = []
+    current_session = None
+    prev_event = None
+    with open(filepath, newline="", encoding="utf-8-sig", errors="replace") as f:
+        for row in csv.reader(f):
+            while len(row) <= max(config.MM_COL_SR_SESSION_LABEL, config.MM_COL_SR_EVENT_NUM,
+                                   config.MM_COL_SR_EVENT_NAME):
+                row.append("")
+            m = re.match(r"Session:\s*(.*)", row[config.MM_COL_SR_SESSION_LABEL].strip(), re.IGNORECASE)
+            if m:
+                current_session = m.group(1).strip()
+            event_num = row[config.MM_COL_SR_EVENT_NUM].strip()
+            name = row[config.MM_COL_SR_EVENT_NAME].strip()
+            if event_num.isdigit():
+                prev_event = event_num
+                continue
+            bm = re.match(r"Break:\s*(\d+)\s*Min", name, re.IGNORECASE)
+            if bm and prev_event:
+                breaks.append({"after_event_id": prev_event, "minutes": int(bm.group(1)),
+                               "label": None, "session": current_session})
+    return breaks
+
+
+def _apply_session_map(events, meet_id, filename, breaks=None):
     """Backfill schedule.session (every heat of the event) and
     schedule.session_report_start (heat 1 only — the Session Report has no
     per-heat times) per event_id. Logs (not raises) any event the Session
@@ -805,10 +833,15 @@ def _apply_session_map(events, meet_id, filename):
                     (meet_id, event_id, info["event_name"], info["session"])
                 )
 
+    if breaks is not None:
+        from database import replace_session_report_breaks
+        replace_session_report_breaks(meet_id, breaks)
+
     if unmatched:
         log.warning(f"Session report {filename}: no schedule match for event(s) {unmatched} in meet {meet_id}")
     log.info(f"Session report {filename}: updated session for {updated} schedule row(s), meet={meet_id}")
-    return {"rows_updated": updated, "unmatched_events": unmatched}
+    return {"rows_updated": updated, "unmatched_events": unmatched,
+            "breaks": len(breaks) if breaks is not None else None}
 
 
 def _meet_names_conflict(name_a, name_b):
@@ -837,7 +870,8 @@ def apply_pending_session_map(meet_id, meet_name):
                                     meet_name=pending.get("meet_name"), message=msg)
         return {"status": "meet_mismatch"}
 
-    result = _apply_session_map(pending["event_sessions"], meet_id, pending["filename"])
+    result = _apply_session_map(pending["event_sessions"], meet_id, pending["filename"],
+                                breaks=pending.get("breaks"))
     _set_session_report_notice(pending["filename"], pending.get("file_mtime"), "applied",
                                 meet_name=meet_name, result=result)
     return result
@@ -861,6 +895,7 @@ def ingest_session_report(filepath):
 
     try:
         event_sessions = _parse_session_report(filepath)
+        sr_breaks = _parse_session_report_breaks(filepath)
     except Exception as e:
         msg = f"File read error: {e}"
         _log_ingestion(filename, "session_report", None, None, "error", msg)
@@ -880,7 +915,7 @@ def ingest_session_report(filepath):
         with _pending_session_map_lock:
             _pending_session_map.clear()
             _pending_session_map.update({
-                "filename": filename, "event_sessions": event_sessions,
+                "filename": filename, "event_sessions": event_sessions, "breaks": sr_breaks,
                 "meet_name": report_meet_name, "file_mtime": file_mtime,
             })
         _log_ingestion(filename, "session_report", None, None, "pending", "No active meet")
@@ -896,7 +931,7 @@ def ingest_session_report(filepath):
                                     meet_name=report_meet_name, message=msg)
         return {"status": "meet_mismatch", "message": msg}
 
-    result = _apply_session_map(event_sessions, active["meet_id"], filename)
+    result = _apply_session_map(event_sessions, active["meet_id"], filename, breaks=sr_breaks)
     _log_ingestion(filename, "session_report", None, None, "applied",
                     f"{result['rows_updated']} updated, {len(result['unmatched_events'])} unmatched")
     _set_session_report_notice(filename, file_mtime, "applied",

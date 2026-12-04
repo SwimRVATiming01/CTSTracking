@@ -225,6 +225,21 @@ CREATE TABLE IF NOT EXISTS session_report_events (
     PRIMARY KEY (meet_id, event_id)
 );
 
+-- Breaks between events (display only). Kept apart from schedule so
+-- next-heat, Companion, the announcer and auto-scroll never see them. MM's
+-- heat times already include breaks, so these never shift heat times.
+-- source: 'session_report' (replaced on each re-import) or 'manual' (kept).
+CREATE TABLE IF NOT EXISTS schedule_breaks (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    meet_id         TEXT NOT NULL,
+    session         TEXT,
+    after_event_id  TEXT NOT NULL,
+    minutes         INTEGER NOT NULL,
+    label           TEXT,
+    source          TEXT NOT NULL DEFAULT 'manual',
+    created_at      TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
 -- Server-wide settings, kept across restarts (key/value).
 CREATE TABLE IF NOT EXISTS app_settings (
     key         TEXT PRIMARY KEY,
@@ -451,6 +466,66 @@ def add_manual_heat(meet_id, session, event_id, event_name, heat,
         )
     log.info(f"Manual heat added: meet={meet_id} event={event_id} heat={heat}")
     return True
+
+
+# ---------------------------------------------------------------------------
+# BREAKS (display-only rows, always "after event X")
+# ---------------------------------------------------------------------------
+
+def get_breaks(meet_id):
+    with get_conn() as conn:
+        return [dict(r) for r in conn.execute(
+            "SELECT id, session, after_event_id, minutes, label, source FROM schedule_breaks "
+            "WHERE meet_id=? ORDER BY CAST(after_event_id AS INTEGER), id", (meet_id,)).fetchall()]
+
+
+def add_break(meet_id, after_event_id, minutes, label=None, session=None, source="manual"):
+    with get_write_conn() as conn:
+        cur = conn.execute(
+            "INSERT INTO schedule_breaks (meet_id, session, after_event_id, minutes, label, source) "
+            "VALUES (?,?,?,?,?,?)",
+            (meet_id, session, str(after_event_id).strip(), int(minutes), label or None, source))
+    log.info(f"Break added ({source}): meet={meet_id} after event {after_event_id}, {minutes} min")
+    return cur.lastrowid
+
+
+def update_break(meet_id, break_id, after_event_id, minutes, label=None):
+    """Edit a break. An edited Session Report break becomes manual, so a
+    re-import won't overwrite the change."""
+    with get_write_conn() as conn:
+        n = conn.execute(
+            "UPDATE schedule_breaks SET after_event_id=?, minutes=?, label=?, source='manual' "
+            "WHERE meet_id=? AND id=?",
+            (str(after_event_id).strip(), int(minutes), label or None, meet_id, int(break_id))).rowcount
+    log.info(f"Break {break_id} edited: after event {after_event_id}, {minutes} min (rows={n})")
+    return n
+
+
+def delete_break(meet_id, break_id):
+    with get_write_conn() as conn:
+        n = conn.execute("DELETE FROM schedule_breaks WHERE meet_id=? AND id=?",
+                         (meet_id, int(break_id))).rowcount
+    log.info(f"Break {break_id} deleted (rows={n})")
+    return n
+
+
+def replace_session_report_breaks(meet_id, breaks):
+    """Swap in the Session Report's breaks; manual breaks are kept, and an
+    event that already has a manual break doesn't get a second one.
+    breaks: [{"after_event_id", "minutes", "label", "session"}]"""
+    with get_write_conn() as conn:
+        conn.execute("DELETE FROM schedule_breaks WHERE meet_id=? AND source='session_report'", (meet_id,))
+        # A manual (or edited) break after the same event wins -- no duplicate.
+        manual = {r[0] for r in conn.execute(
+            "SELECT after_event_id FROM schedule_breaks WHERE meet_id=? AND source='manual'", (meet_id,))}
+        breaks = [b for b in breaks if str(b["after_event_id"]) not in manual]
+        for b in breaks:
+            conn.execute(
+                "INSERT INTO schedule_breaks (meet_id, session, after_event_id, minutes, label, source) "
+                "VALUES (?,?,?,?,?,'session_report')",
+                (meet_id, b.get("session"), str(b["after_event_id"]), int(b["minutes"]), b.get("label")))
+    log.info(f"Session Report breaks replaced: meet={meet_id} count={len(breaks)}")
+    return len(breaks)
 
 
 def set_heat_hidden(meet_id, event_id, heat, hidden, session=None):
