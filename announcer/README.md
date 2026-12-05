@@ -22,10 +22,14 @@ Runs on the PC whose sound goes to the PA (the Spotify PC). It ducks one program
    announce_return_seconds = 1
    voice = voices\en_US-lessac-medium.onnx
    speech_volume = 1.0
-   heat_speed = 1.0        # heat reads ("Heat 4."); 1.0 = normal, higher = faster (old name speech_speed still works)
-   event_speed = 0.8       # event reads ("Event 12. ... Heat 1 of 5.")
-   event_pause = 0.4       # seconds of silence between parts of an event read
+   # heat reads ("Heat 4."); 1.0 = normal, higher = faster (old name speech_speed still works)
+   heat_speed = 1.0
+   # event reads ("Event 12. ... Heat 1 of 5.")
+   event_speed = 0.8
+   # seconds of silence between parts of an event read
+   event_pause = 0.4
    ```
+   Comments go on their own line: a `#` after a value on the same line becomes part of the value and stops the helper from starting.
    The four voice settings (`speech_volume`, `heat_speed`, `event_speed`, `event_pause`) are normally set in CTSTracking instead: Peripherals > PA Announcer > Voice. Once saved there they replace the .ini values, reach the helper within seconds, and need no restart. Every other .ini setting is read only at startup.
    On a test PC without Spotify, set `duck_app` to any program that plays sound (for example `chrome.exe` or `vlc.exe`).
 5. Run `python announcer_helper.py`. Allow it through Windows Firewall (Private networks) when asked. Each line is made the first time it is needed (about 0.1 s, while the music fades) and kept in `clips\<voice>\cache\`.
