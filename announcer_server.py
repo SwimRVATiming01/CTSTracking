@@ -100,6 +100,69 @@ def set_reset_duck(on):
         log.info(f"Announcer reset duck: helper not told now ({e}); it picks it up at its next check-in")
 
 
+# ---------------------------------------------------------------------------
+# Voice settings (Peripherals > Announcer). Saved here, handed to the helper
+# in every heartbeat reply and pushed at once on Save. Until any are saved
+# the helper uses its announcer.ini.
+# ---------------------------------------------------------------------------
+
+VOICE_LIMITS = {
+    "heat_speed": (0.5, 2.0),
+    "event_speed": (0.5, 2.0),
+    "event_pause": (0.0, 3.0),
+    "speech_volume": (0.0, 1.0),
+}
+
+
+def voice_settings():
+    """The saved voice settings, or None if never saved."""
+    try:
+        with database.get_conn() as conn:
+            if not conn.execute("SELECT 1 FROM sqlite_master WHERE name='announcer_settings'").fetchone():
+                return None
+            rows = conn.execute("SELECT key, value FROM announcer_settings WHERE key LIKE 'voice_%'").fetchall()
+        v = {r["key"][6:]: float(r["value"]) for r in rows if r["key"][6:] in VOICE_LIMITS}
+        return v or None
+    except Exception:
+        return None
+
+
+def set_voice_settings(values):
+    """Check, save, and send to the helper now. Returns
+    {"ok", "voice", "sent", "error"?}; ok is False only for bad input."""
+    clean = {}
+    for k, (lo, hi) in VOICE_LIMITS.items():
+        if values.get(k) in (None, ""):
+            continue
+        try:
+            v = float(values[k])
+        except (TypeError, ValueError):
+            return {"ok": False, "error": f"{k} is not a number"}
+        if not lo <= v <= hi:
+            return {"ok": False, "error": f"{k} must be between {lo:g} and {hi:g}"}
+        clean[k] = round(v, 2)
+    if not clean:
+        return {"ok": False, "error": "nothing to save"}
+    with database.get_write_conn() as conn:
+        conn.execute(_SETTINGS_SQL)
+        for k, v in clean.items():
+            conn.execute("INSERT OR REPLACE INTO announcer_settings (key, value) VALUES (?, ?)",
+                         (f"voice_{k}", str(v)))
+    log.info(f"Announcer voice settings saved: {clean}")
+    out = {"ok": True, "voice": voice_settings(), "sent": False}
+    try:
+        _send("/voice", **out["voice"])
+        out["sent"] = True
+    except Exception as e:
+        out["error"] = f"saved; helper picks it up at its next check-in ({e})"
+    return out
+
+
+def test_voice():
+    """Sample event line + heat line over the PA, at the current settings."""
+    _send("/test")
+
+
 def music_up():
     """The safety button: music back to full, whatever the switches say."""
     _send("/music_up")

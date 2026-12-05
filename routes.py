@@ -961,10 +961,26 @@ DASHBOARD_HTML = """
       <div class="ann-help">ON: Companion Reset fades the music out and the 7 s race clock brings it back.<br>OFF: those are ignored and the music stays where it is.</div>
       <div class="obs-row">
         <button class="obs-btn" onclick="annMusicUp()">Music up</button>
-        <button class="obs-btn" onclick="annTest()">Test voice</button>
       </div>
-      <div class="ann-help">Music up: brings the music back to full now (works even with Reset duck OFF).<br>Test voice: says "Testing" over the PA.</div>
+      <div class="ann-help">Music up: brings the music back to full now (works even with Reset duck OFF).</div>
       <div class="obs-msg" id="ann-msg"></div>
+    </div>
+    <div class="obs-panel">
+      <div class="obs-panel-title">Voice</div>
+      <div class="obs-row"><label>Event speed</label><input id="ann-v-event_speed" class="obs-input obs-input-sm" type="number" step="0.05" min="0.5" max="2"></div>
+      <div class="obs-row"><label>Event pause (s)</label><input id="ann-v-event_pause" class="obs-input obs-input-sm" type="number" step="0.05" min="0" max="3"></div>
+      <div class="obs-row"><label>Heat speed</label><input id="ann-v-heat_speed" class="obs-input obs-input-sm" type="number" step="0.05" min="0.5" max="2"></div>
+      <div class="obs-row"><label>Volume</label><input id="ann-v-speech_volume" class="obs-input obs-input-sm" type="number" step="0.05" min="0" max="1"></div>
+      <div class="obs-row">
+        <button class="obs-btn" onclick="annVoiceSave()">Save</button>
+        <button class="obs-btn" onclick="annTest()">Test voice</button>
+        <button class="obs-btn" onclick="annVoiceFill(true)">Undo edits</button>
+      </div>
+      <div class="ann-help">Speed: 1.0 = normal, higher = faster (0.5&ndash;2). Pause: silence between the parts of an event line.
+        Volume: 0&ndash;1, the voice only (not the music).<br>Save: the helper uses them from its next announcement, no restart.
+        Saved here, they replace its announcer.ini.<br>Test voice: says a sample event line and heat line over the PA.</div>
+      <div class="ann-help" id="ann-v-src"></div>
+      <div class="obs-msg" id="ann-v-msg"></div>
     </div>
     <div class="obs-panel">
       <div class="obs-panel-title">Helper (music PC)</div>
@@ -2672,7 +2688,9 @@ function loadAnnouncerStatus() {
         on.textContent = h.last_seen ? 'Offline (last ' + _agoText(Math.round(h.seconds_since_heard)) + ')' : 'Never heard from';
       }
       _annSet('ann-pc', h.ip ? (h.machine || '?') + ' ' + h.ip + ':' + h.port : '—');
-      _annSet('ann-voice', h.voice ? h.voice + ' at speed ' + h.speech_speed + (h.voice_loaded ? '' : ' (not loaded)') : (h.voice_loaded ? 'loaded' : '—'));
+      _annSet('ann-voice', h.voice ? h.voice + (h.voice_loaded ? '' : ' (not loaded)') + (h.helper_version ? '  v' + h.helper_version : '') : (h.voice_loaded ? 'loaded' : '—'));
+      annVoiceHelper = h.online ? h : null; annVoiceSaved = d.voice;
+      annVoiceFill(false);
       let music = '—';
       if (h.online) {
         if (h.volume_error) music = 'Error: ' + h.volume_error;
@@ -2733,9 +2751,44 @@ function annMusicUp() {
     .then(d => _annSet('ann-msg', d.ok ? 'Music up sent' : 'Failed: ' + d.error));
 }
 
+const ANN_VOICE_KEYS = ['event_speed', 'event_pause', 'heat_speed', 'speech_volume'];
+let annVoiceHelper = null, annVoiceSaved = null, annVoiceEdited = false;
+
+// Boxes show what's saved here, else what the helper reports it is using.
+// The 5 s status refresh leaves them alone while you're typing.
+function annVoiceFill(force) {
+  if (force) annVoiceEdited = false;
+  if (!force && (annVoiceEdited || ANN_VOICE_KEYS.some(k => document.activeElement && document.activeElement.id === 'ann-v-' + k))) return;
+  const h = annVoiceHelper || {};
+  ANN_VOICE_KEYS.forEach(k => {
+    let v = annVoiceSaved && annVoiceSaved[k] != null ? annVoiceSaved[k] : h[k];
+    if (v == null && k === 'heat_speed') v = h.speech_speed;   // helper before 0.3.0
+    document.getElementById('ann-v-' + k).value = v == null ? '' : v;
+  });
+  let src = annVoiceSaved ? 'Using the values saved here.' : 'Nothing saved here yet: showing the values from announcer.ini on the helper PC.';
+  if (annVoiceHelper && annVoiceHelper.helper_version && annVoiceHelper.helper_version < '0.3.0')
+    src += ' The helper is v' + annVoiceHelper.helper_version + ': update it to 0.3.0 for these to take effect.';
+  else if (annVoiceSaved && annVoiceHelper && ANN_VOICE_KEYS.some(k => annVoiceHelper[k] != null && annVoiceHelper[k] !== annVoiceSaved[k]))
+    src += ' Waiting for the helper to pick them up.';
+  _annSet('ann-v-src', src);
+}
+
+document.addEventListener('input', e => { if (e.target.id && e.target.id.startsWith('ann-v-')) annVoiceEdited = true; });
+
+function annVoiceSave() {
+  const body = new URLSearchParams();
+  ANN_VOICE_KEYS.forEach(k => body.append(k, document.getElementById('ann-v-' + k).value.trim()));
+  fetch('/api/announcer/voice', {method: 'POST', body: body}).then(r => r.json()).then(d => {
+    if (!d.ok) { _annSet('ann-v-msg', 'Not saved: ' + d.error); return; }
+    annVoiceEdited = false; annVoiceSaved = d.voice;
+    _annSet('ann-v-msg', d.sent ? 'Saved and sent to the helper' : 'Saved: ' + d.error);
+    loadAnnouncerStatus();
+  });
+}
+
 function annTest() {
-  fetch('/api/announcer/say?text=Testing', {method: 'POST'}).then(r => r.json())
-    .then(d => _annSet('ann-msg', d.ok ? 'Test sent' : 'Failed: ' + d.error));
+  fetch('/api/announcer/test', {method: 'POST'}).then(r => r.json())
+    .then(d => _annSet('ann-v-msg', d.ok ? 'Test sent: listen on the PA' : 'Failed: ' + d.error));
 }
 
 // ---------------------------------------------------------------------------
@@ -3960,7 +4013,8 @@ import announcer_server
 def api_announcer_heartbeat():
     announcer_server.record_heartbeat(request.remote_addr, request.json or {})
     return jsonify({"ok": True, "enabled": announcer_server.is_enabled(),
-                    "reset_duck": announcer_server.reset_duck_enabled()})
+                    "reset_duck": announcer_server.reset_duck_enabled(),
+                    "voice": announcer_server.voice_settings()})
 
 
 @app.route("/api/announcer/status")
@@ -3973,7 +4027,26 @@ def api_announcer_status():
         "last": announcer_server.last_announcement(),
         "lock": announcer_server.get_lock(),
         "label": announcer_server.label_word(1),
+        "voice": announcer_server.voice_settings(),
     })
+
+
+@app.route("/api/announcer/voice", methods=["POST"])
+def api_announcer_voice():
+    """Peripherals: save voice settings (heat_speed, event_speed, event_pause,
+    speech_volume) and send them to the helper."""
+    r = announcer_server.set_voice_settings(request.values.to_dict())
+    return jsonify(r), (200 if r["ok"] else 400)
+
+
+@app.route("/api/announcer/test", methods=["POST"])
+def api_announcer_test():
+    """Peripherals: sample event line + heat line over the PA."""
+    try:
+        announcer_server.test_voice()
+        return jsonify({"ok": True})
+    except Exception as e:
+        return jsonify({"ok": False, "error": str(e)}), 503
 
 
 @app.route("/api/announcer/reset_duck", methods=["POST"])

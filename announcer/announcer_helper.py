@@ -10,8 +10,11 @@ Runs on the PC whose sound goes to the PA. It does three things:
      SoundSetVolume-Script.ahk (which faded the whole PC).
   2. Speech: turns text into audio with Piper (offline, voice kept loaded)
      and plays it through the PC's normal sound output.
-  3. Heat clips: "Heat 2" ... "Heat N" are made once and kept as files in
-     clips\\, played straight from disk.
+  3. Voice settings: heat speed, event speed, event pause and volume come
+     from announcer.ini, then from CTSTracking (Peripherals > Announcer)
+     once it has saved any: no restart needed to change them. Every line is
+     made when it is first asked for (a fraction of a second, done while the
+     music fades) and kept in clips\\<voice>\\cache for next time.
 
 Commands arrive over HTTP (GET or POST, so a Companion Generic HTTP button
 can send them directly):
@@ -20,7 +23,9 @@ can send them directly):
     /volume_up         fade the music back to full
     /music_up          same as /volume_up (the "get me out of a stuck mute" button)
     /say?text=...      duck the music, then speak this text
-    /heat?n=3          duck the music, then play the "Heat 3" clip
+    /heat?n=3          duck the music, then say "Heat 3."
+    /voice?heat_speed=0.9&...   change voice settings now (CTSTracking sends these)
+    /test              say a sample event line and heat line
     /status            JSON: voice loaded, music app running, its volume, ...
 
 It also finds the CTSTracking server on its own (the same LAN broadcast
@@ -50,7 +55,7 @@ import winsound
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from logging.handlers import RotatingFileHandler
 
-HELPER_VERSION = "0.2.0"
+HELPER_VERSION = "0.3.0"
 
 BASE_DIR = (os.path.dirname(sys.executable) if getattr(sys, "frozen", False)
             else os.path.dirname(os.path.abspath(__file__)))
@@ -68,9 +73,11 @@ DEFAULTS = {
     "announce_return_seconds": "1",     # music back after an announcement outside a reset break
     "voice": r"voices\en_US-lessac-medium.onnx",
     "clips_dir": "clips",
-    "max_heat_clip": "40",              # "Heat 2" .. "Heat N" clips made at startup
+    # Voice settings below: CTSTracking's saved values replace these once it
+    # has any (Peripherals > Announcer). Speeds: 1.0 = Piper's normal pace,
+    # higher = faster, 0.5-2.0.
     "speech_volume": "1.0",             # 0.0-1.0, scales the generated audio
-    "speech_speed": "1.0",              # heat reads ("Heat 4."): 1.0 = Piper's normal pace; lower = slower
+    "heat_speed": "1.0",                # heat reads ("Heat 4."); old name speech_speed still works
     "event_speed": "0.8",               # event reads ("Event 12. Girls 100 free. Heat 1 of 5.")
     "event_pause": "0.4",               # seconds of silence between the parts of an event read
     "discovery_port": "47200",          # CTSTracking's UDP discovery port
@@ -78,11 +85,30 @@ DEFAULTS = {
 }
 
 
+VOICE_LIMITS = {                        # the settings CTSTracking may change
+    "heat_speed": (0.5, 2.0),
+    "event_speed": (0.5, 2.0),
+    "event_pause": (0.0, 3.0),
+    "speech_volume": (0.0, 1.0),
+}
+
+
+def clamp_voice(key, value):
+    lo, hi = VOICE_LIMITS[key]
+    return round(min(hi, max(lo, float(value))), 2)
+
+
 def load_settings():
     cp = configparser.ConfigParser()
     cp["announcer"] = DEFAULTS
     cp.read(os.path.join(BASE_DIR, "announcer.ini"), encoding="utf-8")
     s = cp["announcer"]
+    # Old name: an .ini written before 0.3.0 sets speech_speed for heats.
+    ini = configparser.ConfigParser()
+    ini.read(os.path.join(BASE_DIR, "announcer.ini"), encoding="utf-8")
+    if (ini.has_section("announcer") and not ini.has_option("announcer", "heat_speed")
+            and ini.has_option("announcer", "speech_speed")):
+        s["heat_speed"] = ini["announcer"]["speech_speed"]
 
     def path(key):
         p = s[key]
@@ -97,17 +123,14 @@ def load_settings():
         "announce_return_seconds": max(0.0, s.getfloat("announce_return_seconds")),
         "voice": path("voice"),
         "clips_dir": path("clips_dir"),
-        "max_heat_clip": s.getint("max_heat_clip"),
-        "speech_volume": min(1.0, max(0.0, s.getfloat("speech_volume"))),
-        "speech_speed": min(2.0, max(0.5, s.getfloat("speech_speed"))),
-        "event_speed": min(2.0, max(0.5, s.getfloat("event_speed"))),
-        "event_pause": min(3.0, max(0.0, s.getfloat("event_pause"))),
+        **{k: clamp_voice(k, s.getfloat(k)) for k in VOICE_LIMITS},
         "discovery_port": s.getint("discovery_port"),
         "heartbeat_seconds": max(2, s.getint("heartbeat_seconds")),
     }
 
 
 SETTINGS = load_settings()
+VOICE_SOURCE = {"from": "announcer.ini"}
 
 # ---------------------------------------------------------------------------
 # LOGGING
@@ -123,6 +146,24 @@ log.addHandler(_fh)
 _sh = logging.StreamHandler()
 _sh.setFormatter(_fmt)
 log.addHandler(_sh)
+
+
+def apply_voice(values, source):
+    """Use these voice settings from now on (bad or missing ones ignored).
+    Returns what changed."""
+    changed = {}
+    for k in VOICE_LIMITS:
+        try:
+            v = clamp_voice(k, values[k])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if v != SETTINGS[k]:
+            SETTINGS[k] = v
+            changed[k] = v
+    VOICE_SOURCE["from"] = source
+    if changed:
+        log.info(f"Voice settings from {source}: {changed}")
+    return changed
 
 
 # ===========================================================================
@@ -298,56 +339,42 @@ class Speaker:
     Only the newest request waits in line: a stale announcement queued
     behind a slow one is dropped, not read late."""
 
-    def __init__(self, voice_path, clips_dir, max_heat, volume, speed):
+    def __init__(self, voice_path, clips_dir):
         self.voice_path = voice_path
-        # One folder per voice + speed, so changing either remakes every clip
-        # instead of mixing old and new audio.
         voice_name = os.path.splitext(os.path.basename(voice_path))[0]
-        self.clips_dir = os.path.join(clips_dir, f"{voice_name}_speed{speed:g}")
-        self.speed = speed
-        self.max_heat = max_heat
-        self.volume = volume
+        # Speed, pause and volume are part of each file's name, so a changed
+        # setting makes a new file instead of replaying the old one.
+        self.cache_dir = os.path.join(clips_dir, voice_name, "cache")
         self.voice = None
         self.voice_error = None
-        self.cache_dir = os.path.join(self.clips_dir, "cache")
         self._jobs = queue.Queue(maxsize=1)
         self._lock = threading.Lock()   # Piper isn't promised to be thread-safe
         self.last_spoken = None
         os.makedirs(self.cache_dir, exist_ok=True)
-        threading.Thread(target=self._load_and_prepare, daemon=True, name="voice").start()
+        threading.Thread(target=self._load, daemon=True, name="voice").start()
         threading.Thread(target=self._player, daemon=True, name="player").start()
 
     # -- setup ---------------------------------------------------------------
 
-    def _load_and_prepare(self):
+    def _load(self):
         try:
             from piper import PiperVoice
             t = time.time()
             self.voice = PiperVoice.load(self.voice_path)
             log.info(f"Voice loaded in {time.time() - t:.1f}s: {self.voice_path}")
-            self._synth("Ready.", os.path.join(self.cache_dir, "_warmup.wav"))
+            self._synth("Ready.", os.path.join(self.cache_dir, "_warmup.wav"), 1.0)
         except Exception as e:
+            self.voice = None
             self.voice_error = str(e)
             log.error(f"Could not load voice {self.voice_path}: {e}")
-            return
-        made = 0
-        for n in range(1, self.max_heat + 1):
-            p = self.heat_clip(n)
-            if not os.path.exists(p):
-                self._synth(f"Heat {n}.", p)
-                made += 1
-        log.info(f"Heat clips ready in {self.clips_dir} (made {made} new)")
-
-    def heat_clip(self, n):
-        return os.path.join(self.clips_dir, f"heat_{n}.wav")
 
     # -- generation ----------------------------------------------------------
 
-    def _synth(self, text, path, speed=None, pause=0.0):
+    def _synth(self, text, path, speed, pause=0.0, volume=1.0):
         """Write text to a WAV. Piper speaks sentence by sentence; `pause`
         adds that many seconds of silence between sentences."""
         from piper import SynthesisConfig
-        cfg = SynthesisConfig(volume=self.volume, length_scale=1.0 / (speed or self.speed))
+        cfg = SynthesisConfig(volume=volume, length_scale=1.0 / speed)
         tmp = path + ".tmp"
         with self._lock, wave.open(tmp, "wb") as w:
             first = True
@@ -368,18 +395,21 @@ class Speaker:
         return text.strip().lower().startswith("event")
 
     def _text_wav(self, text):
-        """WAV for this text, generated on first use and kept in clips\\cache."""
+        """WAV for this text at the current settings: made on first use and
+        kept in the cache. Event lines use the event speed and pause,
+        everything else ("Heat 4.") the heat speed."""
         import hashlib
         if self.is_event_line(text):
             speed, pause = SETTINGS["event_speed"], SETTINGS["event_pause"]
         else:
-            speed, pause = self.speed, 0.0
-        key = f"{speed:g}|{pause:g}|{text}"
+            speed, pause = SETTINGS["heat_speed"], 0.0
+        volume = SETTINGS["speech_volume"]
+        key = f"{speed:g}|{pause:g}|{volume:g}|{text}"
         name = hashlib.sha1(key.encode("utf-8")).hexdigest()[:16] + ".wav"
         path = os.path.join(self.cache_dir, name)
         if not os.path.exists(path):
             t = time.time()
-            self._synth(text, path, speed, pause)
+            self._synth(text, path, speed, pause, volume)
             log.info(f"Generated in {time.time() - t:.2f}s: {text!r}")
         return path
 
@@ -388,16 +418,14 @@ class Speaker:
     def ready(self):
         return self.voice is not None
 
-    def say(self, text):
+    def say(self, *texts):
+        """Speak these lines one after another (one announcement)."""
         if not self.ready():
             raise RuntimeError(self.voice_error or "voice still loading")
-        self._enqueue(("text", text))
+        self._enqueue(texts)
 
     def heat(self, n):
-        if not os.path.exists(self.heat_clip(n)):
-            if not self.ready():
-                raise RuntimeError(self.voice_error or "voice still loading")
-        self._enqueue(("heat", n))
+        self.say(f"Heat {n}.")
 
     def prepare(self, text):
         """Generate now, play later (e.g. the next event's line)."""
@@ -414,21 +442,16 @@ class Speaker:
 
     def _player(self):
         while True:
-            kind, val = self._jobs.get()
+            texts = self._jobs.get()
             try:
                 DUCK.announce_start()  # cut the music while the line is made
-                if kind == "heat":
-                    path = self.heat_clip(val)
-                    if not os.path.exists(path):
-                        self._synth(f"Heat {val}.", path)
-                    label = f"Heat {val}."
-                else:
-                    path = self._text_wav(val)
-                    label = val
+                paths = [self._text_wav(t) for t in texts]
+                label = " ".join(texts)
                 if not DUCK.wait_silent(DUCK.announce_duck + 2):
                     log.warning("Music not silent in time, announcing anyway")
                 log.info(f"Playing: {label!r}")
-                winsound.PlaySound(path, winsound.SND_FILENAME)
+                for path in paths:
+                    winsound.PlaySound(path, winsound.SND_FILENAME)
                 self.last_spoken = {"text": label, "at": time.strftime("%H:%M:%S")}
             except Exception as e:
                 log.error(f"Announcement failed, staying silent: {e}")
@@ -477,6 +500,8 @@ def _heartbeat_loop(status_fn):
             reply = json.loads(urllib.request.urlopen(req, timeout=5).read() or b"{}")
             if "reset_duck" in reply:
                 DUCK.set_reset_control(reply["reset_duck"], "CTSTracking")
+            if reply.get("voice"):
+                apply_voice(reply["voice"], "CTSTracking")
         except Exception as e:
             log.info(f"Lost CTSTracking ({e}); searching again")
             server = None
@@ -490,9 +515,7 @@ def _heartbeat_loop(status_fn):
 DUCK = MusicDuck(SETTINGS["duck_app"], SETTINGS["fade_down_seconds"],
                  SETTINGS["fade_up_seconds"], SETTINGS["announce_duck_seconds"],
                  SETTINGS["announce_return_seconds"])
-SPEAKER = Speaker(SETTINGS["voice"], SETTINGS["clips_dir"],
-                  SETTINGS["max_heat_clip"], SETTINGS["speech_volume"],
-                  SETTINGS["speech_speed"])
+SPEAKER = Speaker(SETTINGS["voice"], SETTINGS["clips_dir"])
 
 
 def status():
@@ -503,10 +526,9 @@ def status():
         "voice_loaded": SPEAKER.ready(),
         "voice_error": SPEAKER.voice_error,
         "voice": os.path.splitext(os.path.basename(SETTINGS["voice"]))[0],
-        "speech_speed": SETTINGS["speech_speed"],
-        "event_speed": SETTINGS["event_speed"],
-        "event_pause": SETTINGS["event_pause"],
-        "clips_folder": SPEAKER.clips_dir,
+        **{k: SETTINGS[k] for k in VOICE_LIMITS},
+        "voice_settings_from": VOICE_SOURCE["from"],
+        "clips_folder": SPEAKER.cache_dir,
         "duck_app": SETTINGS["duck_app"],
         "duck_app_running": DUCK.state["app_running"],
         "music_volume": DUCK.state["volume"],
@@ -559,6 +581,13 @@ class Handler(BaseHTTPRequestHandler):
                 if not text:
                     return self._reply(400, {"ok": False, "error": "text is empty"})
                 SPEAKER.say(text[:300])
+            elif path == "/voice":
+                changed = apply_voice(p, self.client_address[0])
+                return self._reply(200, {"ok": True, "changed": changed,
+                                         **{k: SETTINGS[k] for k in VOICE_LIMITS}})
+            elif path == "/test":
+                SPEAKER.say(p.get("event") or "Event 12. Girls 100 yard freestyle. Heat 1 of 5.",
+                            p.get("heat") or "Heat 2.")
             elif path == "/prepare":
                 SPEAKER.prepare((p.get("text") or "").strip()[:300])
             elif path == "/heat":
