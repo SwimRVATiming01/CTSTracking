@@ -279,6 +279,12 @@ def on_reset(meet_id, pool, raw_heat, event_id, heat, source="Reset"):
                     reason = "end of schedule"
                 elif str(nxt.get("session")) != str(cur.get("session")):
                     nxt, reason = None, "end of session (human announcer)"
+                elif (str(nxt["event_id"]) != str(cur["event_id"])
+                      and any(str(b["after_event_id"]) == str(cur["event_id"])
+                              for b in database.get_breaks(meet_id))):
+                    # Break after this event: the human announcer covers the
+                    # return; the announcer picks up again from heat 2.
+                    nxt, reason = None, f"break after event {cur['event_id']} (human announcer)"
         if nxt:
             _save_lock(**info, event_id=str(nxt["event_id"]), heat=str(nxt["heat"]),
                        reason=f"set by {source}")
