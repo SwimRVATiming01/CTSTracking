@@ -310,6 +310,7 @@ def init_db():
             "ALTER TABLE schedule ADD COLUMN session_report_imported_at TEXT",
             "ALTER TABLE checklist_items ADD COLUMN notes TEXT",
             "ALTER TABLE schedule ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE schedule_breaks ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0",
             *DOLPHIN5_COLUMN_MIGRATIONS,
         ]:
             try:
@@ -472,11 +473,15 @@ def add_manual_heat(meet_id, session, event_id, event_name, heat,
 # BREAKS (display-only rows, always "after event X")
 # ---------------------------------------------------------------------------
 
-def get_breaks(meet_id):
+def get_breaks(meet_id, include_hidden=False):
+    """Breaks for a meet. Hidden breaks are left out unless include_hidden
+    (the dashboard asks for them so they can be unhidden)."""
     with get_conn() as conn:
         return [dict(r) for r in conn.execute(
-            "SELECT id, session, after_event_id, minutes, label, source FROM schedule_breaks "
-            "WHERE meet_id=? ORDER BY CAST(after_event_id AS INTEGER), id", (meet_id,)).fetchall()]
+            "SELECT id, session, after_event_id, minutes, label, source, COALESCE(hidden, 0) AS hidden "
+            "FROM schedule_breaks WHERE meet_id=? " +
+            ("" if include_hidden else "AND COALESCE(hidden, 0)=0 ") +
+            "ORDER BY CAST(after_event_id AS INTEGER), id", (meet_id,)).fetchall()]
 
 
 def add_break(meet_id, after_event_id, minutes, label=None, session=None, source="manual"):
@@ -498,6 +503,17 @@ def update_break(meet_id, break_id, after_event_id, minutes, label=None):
             "WHERE meet_id=? AND id=?",
             (str(after_event_id).strip(), int(minutes), label or None, meet_id, int(break_id))).rowcount
     log.info(f"Break {break_id} edited: after event {after_event_id}, {minutes} min (rows={n})")
+    return n
+
+
+def set_break_hidden(meet_id, break_id, hidden):
+    """Hide or unhide a break (non-destructive). A hidden Session Report break
+    becomes manual, so a re-import neither brings it back nor adds a duplicate."""
+    with get_write_conn() as conn:
+        n = conn.execute(
+            "UPDATE schedule_breaks SET hidden=?, source='manual' WHERE meet_id=? AND id=?",
+            (1 if hidden else 0, meet_id, int(break_id))).rowcount
+    log.info(f"Break {break_id} {'hidden' if hidden else 'unhidden'} (rows={n})")
     return n
 
 

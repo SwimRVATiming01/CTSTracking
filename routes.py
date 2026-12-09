@@ -22,7 +22,7 @@ from version_info import get_git_version
 from database import (
     get_active_meet, get_all_meets, create_meet, set_active_meet,
     get_schedule, get_sessions, override_start_time, clear_override,
-    reorder_heats, add_manual_heat, get_breaks, add_break, update_break, delete_break,
+    reorder_heats, add_manual_heat, get_breaks, add_break, update_break, delete_break, set_break_hidden,
     set_heat_hidden, set_heat_hidden_by_id, get_hidden_heats,
     get_race_dashboard, get_full_log, get_current_heat_state, resolve_heat_row,
     get_harvested_times, add_lane_post,
@@ -1483,7 +1483,7 @@ function renderScheduleRows() {
 // ---------------------------------------------------------------------------
 function breaksFor(eventId) {
   return ((lastDashboardData && lastDashboardData.breaks) || [])
-    .filter(b => String(b.after_event_id) === String(eventId));
+    .filter(b => !b.hidden && String(b.after_event_id) === String(eventId));
 }
 
 // "HH:MM" minus N minutes -> "HH:MM" (null if no time).
@@ -1508,7 +1508,7 @@ function breakRowsAfter(eventId, nextRow) {
     return '<tr class="break-row"><td colspan="16">\u2500\u2500 ' + breakText(b) +
       (est ? ' \u00b7 ~' + est : '') + ' \u2500\u2500' +
       '<button onclick="openBreak(' + b.id + ')">Edit</button>' +
-      '<button onclick="deleteBreak(' + b.id + ')">Delete</button></td></tr>';
+      '<button onclick="setBreakHidden(' + b.id + ', true)">Hide</button></td></tr>';
   }).join('');
 }
 
@@ -1554,15 +1554,14 @@ function submitBreak() {
   .catch(() => { errEl.textContent = 'Request failed.'; });
 }
 
-function deleteBreak(id) {
-  if (!confirm('Delete this break?')) return;
-  fetch('/api/schedule/break/delete', {
+function setBreakHidden(id, hidden) {
+  fetch('/api/schedule/break/hide', {
     method: 'POST',
     headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({id: id})
+    body: JSON.stringify({id: id, hidden: hidden ? 1 : 0})
   })
   .then(r => r.json())
-  .then(data => { if (data.ok) afterBreakChange(); else alert('Failed to delete break.'); })
+  .then(data => { if (data.ok) afterBreakChange(); else alert('Failed to ' + (hidden ? 'hide' : 'unhide') + ' break.'); })
   .catch(() => alert('Request failed.'));
 }
 
@@ -1571,11 +1570,14 @@ function renderBreaksList() {
   const breaks = (lastDashboardData && lastDashboardData.breaks) || [];
   if (!breaks.length) { el.innerHTML = '<span style="color:#666;">No breaks.</span>'; return; }
   el.innerHTML = '<b style="color:#b8b090;">Breaks:</b> ' + breaks.map(b =>
-    '<span style="display:inline-block;margin:2px 10px 2px 0;color:#b8b090;">After Ev ' +
+    '<span style="display:inline-block;margin:2px 10px 2px 0;color:#b8b090;' +
+    (b.hidden ? 'opacity:0.4;text-decoration:line-through;' : '') + '">After Ev ' +
     escHtml(b.after_event_id) + ' \u00b7 ' + breakText(b) +
     (b.source === 'session_report' ? ' <span style="color:#666;">(Session Report)</span>' : '') +
     ' <button class="reorder-save" style="margin:0;padding:0 6px;" onclick="openBreak(' + b.id + ')">Edit</button>' +
-    ' <button class="reorder-save" style="margin:0;padding:0 6px;background:#3a1a1a;color:#ff9b6b;" onclick="deleteBreak(' + b.id + ')">Delete</button></span>'
+    ' <button class="reorder-save" style="margin:0;padding:0 6px;' + (b.hidden ? '' : 'background:#3a1a1a;color:#ff9b6b;') +
+    '" onclick="setBreakHidden(' + b.id + ', ' + (b.hidden ? 'false' : 'true') + ')">' +
+    (b.hidden ? 'Unhide' : 'Hide') + '</button></span>'
   ).join('');
 }
 
@@ -3051,7 +3053,7 @@ def api_dashboard():
         "companion_p1": companion_p1,
         "companion_p2": companion_p2,
         "time_source": database.get_time_source(),
-        "breaks":      get_breaks(meet["meet_id"]),
+        "breaks":      get_breaks(meet["meet_id"], include_hidden=True),
     })
 
 
@@ -3184,6 +3186,17 @@ def api_delete_break():
     if not meet:
         return jsonify({"ok": False, "message": "No active meet"}), 400
     return jsonify({"ok": delete_break(meet["meet_id"], data.get("id")) > 0})
+
+
+@app.route("/api/schedule/break/hide", methods=["POST"])
+def api_hide_break():
+    """Hide (hidden=1, default) or unhide (hidden=0) a break. Non-destructive."""
+    data = request.json or {}
+    meet = get_active_meet()
+    if not meet:
+        return jsonify({"ok": False, "message": "No active meet"}), 400
+    return jsonify({"ok": set_break_hidden(meet["meet_id"], data.get("id"),
+                                           bool(data.get("hidden", 1))) > 0})
 
 
 @app.route("/api/schedule/hidden")
