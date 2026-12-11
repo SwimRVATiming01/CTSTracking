@@ -726,6 +726,7 @@ def get_race_dashboard(meet_id, session=None, db_path=None, include_hidden=False
 
     if get_time_source() == "sessionreport":
         _apply_session_report_cascade(rows)
+        _resort_by_effective_start(rows)
 
     if not include_hidden:
         rows = [r for r in rows if not r.get("hidden") or r.get("race_log_id") is not None]
@@ -1125,11 +1126,10 @@ def _next_action(current_row, next_row):
     """What the pool's finish-race button should do, for Companion:
     "NEXT HEAT" when the next schedule line is the same event, otherwise
     "NEXT EVENT". An off-schedule current race (e.g. 999 Streamline) counts
-    as NEXT EVENT; nothing after it in the schedule defaults to NEXT HEAT."""
-    if current_row is None:
+    as NEXT EVENT; so does the end of the session (no next row), since the
+    next race is the 999 Streamline or the next session's first event."""
+    if current_row is None or next_row is None:
         return "NEXT EVENT"
-    if next_row is None:
-        return "NEXT HEAT"
     if str(next_row["event_id"]) == str(current_row["event_id"]):
         return "NEXT HEAT"
     return "NEXT EVENT"
@@ -1677,6 +1677,26 @@ def _apply_session_report_cascade(rows):
         r["time_from_session_report"] = True
         if r.get("delta_minutes") is not None:
             r["delta_minutes"] = round(r["delta_minutes"] - offset, 2)
+
+
+def _resort_by_effective_start(rows):
+    """Session Report time source: put rows in Session-Report-corrected time
+    order (session number first, as the SQL does), so a heat sheet export with
+    bad per-heat times can't scramble the order. Ties keep import order.
+    heat_order is renumbered in memory only (never written) so current/next
+    logic follows the same order the dashboard shows."""
+    def key(r):
+        try:
+            sess = int(str(r.get("session") or "").split()[0].rstrip("ABCDabcd") or 0)
+        except ValueError:
+            sess = 0
+        t = _hhmm_to_min(r.get("effective_start")) if r.get("effective_start") else None
+        if t is None:
+            t = _hhmm_to_min(r.get("projected_start"))
+        return (sess, t if t is not None else 99999, r.get("heat_order") or 0)
+    rows.sort(key=key)
+    for i, r in enumerate(rows, 1):
+        r["heat_order"] = i
 
 
 # ===========================================================================

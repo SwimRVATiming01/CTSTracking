@@ -531,6 +531,8 @@ DASHBOARD_HTML = """
     </select>
     <button class="reorder-save" style="margin:0;" id="btn-export-csv"
             onclick="exportHistoryCSV()" disabled>Export CSV</button>
+    <button class="reorder-save" style="margin:0;" id="btn-history-sort"
+            onclick="toggleHistorySort()">Sort: Schedule</button>
     <span id="history-meet-info" style="color:#888;font-size:11px;"></span>
   </div>
   <table>
@@ -796,6 +798,7 @@ DASHBOARD_HTML = """
     Requests are matched to a Companion by the IP they come from. The streaming PC's Companion
     is fixed in config.py; set each pool's here when it moves to another computer.
   </div>
+  <div class="obs-row"><button class="obs-btn" onclick="poolSwap('companion')">&#8644; Swap pools</button></div>
   <div class="obs-panels">
     <div class="obs-panel">
       <div class="obs-panel-title">Companion &mdash; Pool 1</div>
@@ -878,6 +881,7 @@ DASHBOARD_HTML = """
   </div>
   <div id="ahk-poll-unmatched" style="font-size:11px;color:#ffb74d;max-width:700px;margin-bottom:12px;"></div>
 
+  <div class="obs-row"><button class="obs-btn" onclick="poolSwap('dolphin5')">&#8644; Swap pools</button></div>
   <div class="obs-panels">
 
       <!-- Pool 1 panel -->
@@ -1452,7 +1456,18 @@ function loadDashboard() {
 // instantly from cached data instead of waiting on another fetch.
 function renderScheduleRows() {
   if (!lastDashboardData) return;
-  const rows = (lastDashboardData.rows || []).slice().sort(compareRows);
+  let rows = (lastDashboardData.rows || []).slice().sort(compareRows);
+  // Session Grouping ON: make each session one contiguous block (blocks in
+  // order of first appearance, rows keep their sorted order within a block)
+  // so interleaved A/B sessions don't produce a header per event.
+  if (sessionGroupingOn) {
+    const blocks = new Map();
+    rows.forEach(r => {
+      if (!blocks.has(r.session)) blocks.set(r.session, []);
+      blocks.get(r.session).push(r);
+    });
+    rows = [].concat(...blocks.values());
+  }
   const sessionEtas = lastDashboardData.session_etas || {};
   lastEventId = null;
   lastSession = null;
@@ -1922,6 +1937,22 @@ function onSnapshotChange(filename) {
   if (meetId) loadHistoryDashboard(meetId);
 }
 
+// History sort: 'schedule' (server order: session, then schedule position)
+// or 'eventheat' (event number, then heat). Stable sort keeps re-swim
+// attempts in their original order. Display only; CSV export is unchanged.
+let historySortMode = localStorage.getItem('history_sort_mode') || 'schedule';
+function updateHistorySortButton() {
+  const b = document.getElementById('btn-history-sort');
+  if (b) b.textContent = 'Sort: ' + (historySortMode === 'eventheat' ? 'Event/Heat' : 'Schedule');
+}
+function toggleHistorySort() {
+  historySortMode = historySortMode === 'eventheat' ? 'schedule' : 'eventheat';
+  localStorage.setItem('history_sort_mode', historySortMode);
+  updateHistorySortButton();
+  if (historyMeetId) loadHistoryDashboard(historyMeetId);
+}
+setTimeout(updateHistorySortButton, 0);
+
 function loadHistoryDashboard(meetId) {
   if (!meetId || !historySnapFile) {
     document.getElementById('history-table').innerHTML = '';
@@ -1940,8 +1971,14 @@ function loadHistoryDashboard(meetId) {
         [meet.location, meet.meet_date].filter(Boolean).join(' \u2014 ');
       document.getElementById('btn-export-csv').disabled = false;
       let lastEv = null;
+      let hRows = (data.rows || []).slice();
+      if (historySortMode === 'eventheat') {
+        hRows.sort((a, b) =>
+          ((parseFloat(a.event_id) || 0) - (parseFloat(b.event_id) || 0)) ||
+          ((parseFloat(a.heat) || 0) - (parseFloat(b.heat) || 0)));
+      }
       document.getElementById('history-table').innerHTML =
-        (data.rows || []).map(row => {
+        hRows.map(row => {
           const hasRace = row.cts_race_num !== null && row.cts_race_num !== undefined;
           let cls = String(row.heat) === '1' ? 'heat-one' : (!hasRace ? 'unmatched' : '');
           const showEv = row.event_id !== lastEv;
@@ -2846,6 +2883,23 @@ function loadCompanionStatus() {
   if (el) el.addEventListener('input', function() { el.dataset.edited = '1'; });
 });
 
+function poolSwap(kind) {
+  const name = kind === 'dolphin5' ? 'Dolphin5' : 'Companion';
+  if (!confirm('Swap ' + name + ' Pool 1 and Pool 2 hosts?')) return;
+  const url = kind === 'dolphin5' ? '/api/dolphin5/swap' : '/api/companion_peers/swap';
+  fetch(url, { method: 'POST' })
+    .then(r => r.json())
+    .then(d => {
+      if (!d.ok) { alert(name + ' swap failed: ' + d.error); return; }
+      [1, 2].forEach(n => ['host', 'port'].forEach(f => {
+        const el = document.getElementById(kind + '-' + n + '-' + f);
+        if (el) el.dataset.edited = '';
+      }));
+      if (kind === 'dolphin5') loadDolphin5Status(); else setTimeout(loadCompanionStatus, 500);
+    })
+    .catch(e => alert(name + ' swap request failed: ' + e));
+}
+
 function companionSaveConfig(num) {
   const body = {};
   body['pool' + num] = {
@@ -3353,6 +3407,18 @@ def api_companion_peers_config():
             port = data[key].get("port")
             port = int(port) if port not in (None, "") else None
             companion_peers.update_config(i, host=host, port=port)
+    return jsonify({"ok": True})
+
+
+@app.route("/api/companion_peers/swap", methods=["POST"])
+def api_companion_peers_swap():
+    """Swap the saved Pool 1 and Pool 2 Companion host/port (prelims <-> finals)."""
+    c1, c2 = companion_peers.get_config("pool1"), companion_peers.get_config("pool2")
+    if not c1.get("host") or not c2.get("host"):
+        return jsonify({"ok": False, "error": "Both pools need a saved host before swapping"})
+    companion_peers.update_config(1, host=c2["host"], port=c2.get("port"))
+    companion_peers.update_config(2, host=c1["host"], port=c1.get("port"))
+    log.info("Companion pools swapped: pool1=%s pool2=%s", c2["host"], c1["host"])
     return jsonify({"ok": True})
 
 
@@ -3890,6 +3956,20 @@ def api_dolphin5_config():
             port = data[key].get("port")
             port = int(port) if port not in (None, "") else None
             dolphin5_control.update_config(i, host=host, port=port)
+    return jsonify({"ok": True})
+
+
+@app.route("/api/dolphin5/swap", methods=["POST"])
+def api_dolphin5_swap():
+    """Swap Pool 1 and Pool 2 Dolphin5 host/port (prelims <-> finals). Both
+    connections drop and reconnect to the new hosts. AHK MM modes stay with
+    the pool, so they follow the swap to the other PC."""
+    c1, c2 = dolphin5_control.get_effective_config(1), dolphin5_control.get_effective_config(2)
+    if not c1.get("host") or not c2.get("host"):
+        return jsonify({"ok": False, "error": "Both pools need a host before swapping"})
+    dolphin5_control.update_config(1, host=c2["host"], port=c2.get("port"))
+    dolphin5_control.update_config(2, host=c1["host"], port=c1.get("port"))
+    log.info("Dolphin5 pools swapped: pool1=%s pool2=%s", c2["host"], c1["host"])
     return jsonify({"ok": True})
 
 
