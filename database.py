@@ -1383,7 +1383,7 @@ _OLD_TIMING_CLIENTS_NOTE_V4 = (
 
 CHECKLIST_TIMING_CLIENTS_NOTE = (
     _CLIENT_EXE_NOTE +
-    "Dolphin5_FourMode.ahk -- both Dolphin5 PCs (same script on each pool), key presses only:\n"
+    "Dolphin5_v<version>.ahk -- both Dolphin5 PCs (same script on each pool), key presses only:\n"
     + _AHK_RUN_FROM_NOTE +
     "- Closes Dolphin5's reset dialog in every mode; F14/F15 (pressed by Companion after its TCP reset) run the Meet Manager steps\n"
     "- Each heat follows its pool's \"AHK MM import\" in Peripherals: No MM, Dolphin only, + CTS (F3), or + CTS + adjudicate (F3, Ctrl+K)\n"

@@ -7,7 +7,7 @@ Status: idea only, not built.
 From inside CTSTracking, view each timing PC's logs without walking to that PC:
 
 - **CTS_Client log**: `C:\CTSClient\client.log`
-- **Dolphin5 AHK log**: `C:\Temp\dolphin5_hud.txt` (written by `ahk/Dolphin5_FourMode.ahk`)
+- **Dolphin5 AHK log**: `C:\Temp\dolphin5_hud.txt` (written by `ahk/Dolphin5_v<version>.ahk`)
 
 ## What exists today
 

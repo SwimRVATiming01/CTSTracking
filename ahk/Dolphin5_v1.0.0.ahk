@@ -5,9 +5,10 @@ SendMode("Input")          ; Fastest, most reliable way to send keystrokes
 SetWorkingDir(A_ScriptDir) ; Relative paths resolve from this script's folder
 
 ; Dolphin5 + Meet Manager, one pool per machine.
+; The version is in the file name (Dolphin5_v1.0.0.ahk); CTS_Client.exe runs the highest one.
 ; This script NEVER resets Dolphin5 -- Companion sends `reset` over TCP.
 ; Companion button order: TCP reset, then press F15 (Next Heat) or F14 (Next Event).
-; This script closes Dolphin5's reset confirmation dialog, waits 5s, then drives Meet Manager.
+; This script closes Dolphin5's reset confirmation dialog, waits 3s, then drives Meet Manager.
 ;
 ; Same script on both pool PCs. CTSTracking works out which pool this PC is by matching its IP
 ; to that pool's Dolphin5 TCP host, so there is nothing to set per PC.
@@ -20,6 +21,11 @@ SetWorkingDir(A_ScriptDir) ; Relative paths resolve from this script's folder
 ;   adjudicate -- pull CTS times (F3), Dolphin steps, then adjudicate (Ctrl+K, Enter) before advancing
 ; The reset-dialog auto-close runs in every mode, including none.
 ; If CTSTracking can't be reached or answers anything else, it runs "none" (leave Meet Manager alone).
+;
+; While a heat runs, a small box (never takes focus) shows a countdown to "Meet Manager ready"
+; and the list of steps. Errors turn it red for 10 s. Move it with DISPLAY_POSITION below, or
+; right-click the tray icon > Display position (that choice is remembered on this PC).
+; Everything is also written to C:\Temp\dolphin5_hud.txt.
 ;
 ; Key presses only: CTS_Client.exe reports this PC (and this script) to CTSTracking.
 
@@ -34,34 +40,32 @@ ADJUDICATE_WAIT_MS := 4000   ; wait after Ctrl+K before pressing Enter
 DIALOG_POLL_MS     := 100    ; how often to look for Dolphin5's reset dialog
 RESULTS_WAIT_SEC   := 3      ; wait for Dolphin5 to save results before touching Meet Manager
 
+; Where the status box sits: TopRight, TopLeft, BottomRight, BottomLeft or Center.
+; The tray menu choice (saved in DISPLAY_INI) overrides this.
+DISPLAY_POSITION   := "TopRight"
+DISPLAY_INI        := "C:\CTSClient\dolphin5_display.ini"
+DISPLAY_MARGIN     := 20     ; pixels from the screen edge
+DONE_SHOW_MS       := 2000   ; how long "Done" stays up
+ERROR_SHOW_MS      := 10000  ; how long a red error stays up
+
 DOLPHIN_EXE        := "ahk_exe Dolphin50.exe"
 RESET_DIALOG       := "ahk_class #32770 ahk_exe Dolphin50.exe"
 RESET_DIALOG_TEXT  := "This operation will reset the current race"
 MEET_MANAGER_WIN   := "Run the Meet"
 
+SCRIPT_VERSION := RegExMatch(A_ScriptName, "i)_v([\d.]+)\.ahk$", &verMatch) ? verMatch[1] : "?"
+
 ; -------------------------------------------------
-; LOG WINDOW
+; LOG FILE (no window -- the status box replaced the PowerShell log window)
 ; -------------------------------------------------
-; Own file name so it can't collide with the Dolphin4 script's C:\Temp\cts_hud.txt.
 logFile := "C:\Temp\dolphin5_hud.txt"
 if !DirExist("C:\Temp")         ; make sure the log folder exists
     DirCreate("C:\Temp")
 try FileAppend("", logFile)     ; create the log file if it isn't there yet
-; Reuse the log window across reloads instead of opening another one each time.
-LOG_WINDOW_TITLE := "Dolphin5 Log"
-if !WinExist(LOG_WINDOW_TITLE) && !WinExist("Administrator: " LOG_WINDOW_TITLE) {
-    ; PowerShell window that shows the log live (like `tail -f`).
-    ; If a read collides with a write, restart the tail (new lines only) instead of dying.
-    psLoop := "$Host.UI.RawUI.WindowTitle = '" LOG_WINDOW_TITLE "'; $n = 100; "
-            . "while ($true) { try { Get-Content '" logFile "' -Wait -Tail $n -ErrorAction Stop } "
-            . "catch { Start-Sleep -Milliseconds 300; $n = 0 } }"
-    Run('PowerShell.exe -NoExit -Command "' psLoop '"')
-    Sleep(800)                  ; give the window a moment to open
-}
 
 ; Writes one timestamped line to the log.
-; FileOpen shares read/write access (FileAppend doesn't), so the log window can read while
-; this writes. A write that still fails is skipped -- logging must never stop the script.
+; FileOpen shares read/write access, so something else can read the file while this writes.
+; A write that still fails is skipped -- logging must never stop the script.
 Log(line) {
     global logFile
     try {
@@ -71,7 +75,161 @@ Log(line) {
     }
 }
 
-Log("Dolphin5 script (four-mode) started on " A_ComputerName)
+Log("Dolphin5 script v" SCRIPT_VERSION " started on " A_ComputerName)
+
+; -------------------------------------------------
+; STATUS BOX
+; -------------------------------------------------
+try {
+    saved := IniRead(DISPLAY_INI, "display", "position", "")
+    if (saved != "")
+        DISPLAY_POSITION := saved
+}
+
+; Tray icon right-click: pick where the box goes, or show a test box to check it.
+positionMenu := Menu()
+for pos in ["TopRight", "TopLeft", "BottomRight", "BottomLeft", "Center"]
+    positionMenu.Add(pos, SetDisplayPosition)
+positionMenu.Check(DISPLAY_POSITION)
+A_TrayMenu.Add()
+A_TrayMenu.Add("Display position", positionMenu)
+A_TrayMenu.Add("Show test display", (*) => ShowTestDisplay())
+
+SetDisplayPosition(name, *) {
+    global DISPLAY_POSITION, DISPLAY_INI, positionMenu
+    positionMenu.Uncheck(DISPLAY_POSITION)
+    DISPLAY_POSITION := name
+    positionMenu.Check(name)
+    try IniWrite(name, DISPLAY_INI, "display", "position")
+    Log("Display position set to " name)
+    ShowTestDisplay()
+}
+
+; Box state: the Gui, its controls, the step list and when the countdown ends.
+box := "", boxTitle := "", boxBig := "", boxLines := [], boxSteps := [], boxEnd := 0, boxCurrent := 0
+
+; Opens the box. steps = [[label, seconds], ...]; the countdown is the sum of the seconds.
+ShowBox(title, steps) {
+    global box, boxTitle, boxBig, boxLines, boxSteps, boxEnd, boxCurrent
+    CloseBox()
+    total := 0
+    for s in steps
+        total += s[2]
+    boxSteps := steps, boxCurrent := 0
+    boxEnd := A_TickCount + total * 1000
+
+    box := Gui("+AlwaysOnTop -Caption +ToolWindow +E0x08000000")   ; E0x08000000 = never take focus
+    box.BackColor := "222222"
+    box.MarginX := 16, box.MarginY := 10
+    box.SetFont("s12 cBBBBBB", "Segoe UI")
+    boxTitle := box.AddText("w280", title)
+    box.SetFont("s32 cWhite", "Segoe UI")
+    boxBig := box.AddText("w280 Center", Format("{:.1f}s", total))
+    box.SetFont("s11 c777777", "Segoe UI")
+    boxLines := []
+    for s in steps
+        boxLines.Push(box.AddText("w280", "    " s[1]))
+    PlaceBox()
+    if (total > 0)
+        SetTimer(UpdateCountdown, 100)
+}
+
+; Moves on to step i (1-based): earlier steps ticked, step i marked, later ones dim.
+SetStep(i) {
+    global boxLines, boxSteps, boxCurrent
+    if !IsObject(box)
+        return
+    boxCurrent := i
+    for n, ctl in boxLines {
+        if (n < i)
+            ctl.SetFont("cA0D8A0"), ctl.Value := "✓  " boxSteps[n][1]
+        else if (n = i)
+            ctl.SetFont("cWhite bold"), ctl.Value := "▶  " boxSteps[n][1]
+        else
+            ctl.SetFont("c777777 norm"), ctl.Value := "    " boxSteps[n][1]
+    }
+}
+
+UpdateCountdown() {
+    global box, boxBig, boxEnd
+    if !IsObject(box) {
+        SetTimer(UpdateCountdown, 0)
+        return
+    }
+    remaining := Max(0, (boxEnd - A_TickCount) / 1000)
+    boxBig.Value := Format("{:.1f}s", remaining)
+}
+
+; Success: tick everything, show Done, close after DONE_SHOW_MS.
+BoxDone() {
+    global box, boxBig, boxLines, DONE_SHOW_MS
+    if !IsObject(box)
+        return
+    SetTimer(UpdateCountdown, 0)
+    SetStep(boxLines.Length + 1)
+    boxBig.Value := "Done"
+    SetTimer(CloseBox, -DONE_SHOW_MS)
+}
+
+; Error: box turns red, the current step gets an ✗ and the message, close after ERROR_SHOW_MS.
+; Opens a box first if none is up (e.g. CTSTracking unreachable before the steps are known).
+BoxError(msg) {
+    global box, boxBig, boxLines, boxSteps, boxCurrent, ERROR_SHOW_MS
+    if !IsObject(box)
+        ShowBox("Dolphin5", [])
+    SetTimer(UpdateCountdown, 0)
+    box.BackColor := "B00020"
+    boxBig.SetFont("s20")
+    boxBig.Value := "ERROR"
+    if (boxCurrent >= 1 && boxCurrent <= boxLines.Length)
+        boxLines[boxCurrent].SetFont("cWhite bold"), boxLines[boxCurrent].Value := "✗  " boxSteps[boxCurrent][1]
+    box.SetFont("s11 cWhite", "Segoe UI")
+    box.AddText("w280", msg)
+    PlaceBox()
+    SetTimer(CloseBox, -ERROR_SHOW_MS)
+}
+
+; Short message box with no steps (e.g. No MM), closes after DONE_SHOW_MS.
+BoxNotice(title, msg) {
+    global boxBig, DONE_SHOW_MS
+    ShowBox(title, [])
+    boxBig.SetFont("s16")
+    boxBig.Value := msg
+    PlaceBox()
+    SetTimer(CloseBox, -DONE_SHOW_MS)
+}
+
+CloseBox() {
+    global box
+    SetTimer(UpdateCountdown, 0)
+    SetTimer(CloseBox, 0)
+    if IsObject(box)
+        box.Destroy()
+    box := ""
+}
+
+; Sizes the box to its contents and puts it in the DISPLAY_POSITION corner, without focus.
+PlaceBox() {
+    global box, DISPLAY_POSITION, DISPLAY_MARGIN
+    box.Show("Hide AutoSize")
+    box.GetPos(, , &w, &h)
+    MonitorGetWorkArea(MonitorGetPrimary(), &left, &top, &right, &bottom)
+    m := DISPLAY_MARGIN
+    switch DISPLAY_POSITION {
+        case "TopLeft":     x := left + m,          y := top + m
+        case "BottomRight": x := right - w - m,     y := bottom - h - m
+        case "BottomLeft":  x := left + m,          y := bottom - h - m
+        case "Center":      x := (left + right - w) // 2, y := (top + bottom - h) // 2
+        default:            x := right - w - m,     y := top + m          ; TopRight
+    }
+    box.Show("NoActivate x" x " y" y)
+}
+
+ShowTestDisplay() {
+    ShowBox("Test display (" DISPLAY_POSITION ")", [["Open Run the Meet", 1], ["Select race", 1], ["Verify Dolphin race", 1]])
+    SetStep(2)
+    SetTimer(CloseBox, -3000)
+}
 
 ; -------------------------------------------------
 ; RESET DIALOG AUTO-CLOSE
@@ -105,12 +263,10 @@ CloseResetDialog() {
 ; -------------------------------------------------
 ; MEET MANAGER SEQUENCE
 ; -------------------------------------------------
-; Logs a per-second countdown while waiting.
-Countdown(seconds) {
-    Loop seconds {
-        Log("    " (seconds - A_Index + 1) "s...")
-        Sleep(1000)
-    }
+; Logs an error and shows it in the box (red, 10 s).
+Fail(msg) {
+    Log("[ERROR] " msg)
+    BoxError(msg)
 }
 
 ; Runs once per Companion press. advanceKey is F5 (Next Heat) or Ctrl+F5 (Next Event).
@@ -126,29 +282,43 @@ RunMeetManager(action, advanceKey) {
     Log("--> Mode: " mode)
     if (mode = "none") {
         Log("--- No MM: Meet Manager left alone ---")
+        if !IsObject(box)                        ; an unreachable-CTSTracking error box stays up
+            BoxNotice(action " -- No MM", "MM left alone")
         return
     }
 
-    ; Give Dolphin5 time to save this race's results before Meet Manager reads them.
-    Log("--> Waiting for Dolphin5 results")
-    Countdown(RESULTS_WAIT_SEC)
+    ; Step list for the box. Seconds = the fixed waits inside each step, so the countdown
+    ; reaches 0 when Meet Manager is ready for the next heat.
+    steps := [["Open Run the Meet", RESULTS_WAIT_SEC + 1]]
+    if (mode = "both" || mode = "adjudicate")
+        steps.Push(["Pull CTS times", CTS_PULL_WAIT_MS / 1000])
+    steps.Push(["Select race", 4])
+    steps.Push(["Verify Dolphin race", 1])
+    if (mode = "adjudicate")
+        steps.Push(["Adjudicate times", ADJUDICATE_WAIT_MS / 1000 + 1])
+    steps.Push(["Advance to next " (advanceKey = "{F5}" ? "heat" : "event"), 5])
+    steps.Push(["Resync Meet Manager", 0])
+    modeNames := Map("dolphin", "Dolphin only", "both", "Dolphin + CTS", "adjudicate", "Adjudicate")
+    ShowBox(action " -- " modeNames[mode], steps)
+    step := 0
 
-    ; Bring Meet Manager's Run the Meet window to the front (only done once per heat;
+    ; Give Dolphin5 time to save this race's results before Meet Manager reads them,
+    ; then bring Meet Manager's Run the Meet window to the front (only done once per heat;
     ; every key press below checks Meet Manager is still in front and stops if not).
+    SetStep(++step)
+    Log("--> Waiting for Dolphin5 results (" RESULTS_WAIT_SEC "s)")
+    Sleep(RESULTS_WAIT_SEC * 1000)
     Log("--> Open Run the Meet")
-    if !WinExist(MEET_MANAGER_WIN) {
-        Log("[ERROR] Run the Meet window not found")
-        return
-    }
+    if !WinExist(MEET_MANAGER_WIN)
+        return Fail("Run the Meet window not found")
     WinActivate(MEET_MANAGER_WIN)
-    if !WinWaitActive(MEET_MANAGER_WIN, , 2) {   ; wait up to 2 s for it to actually come forward
-        Log("[ERROR] Could not activate Run the Meet")
-        return
-    }
+    if !WinWaitActive(MEET_MANAGER_WIN, , 2)     ; wait up to 2 s for it to actually come forward
+        return Fail("Could not activate Run the Meet")
     Sleep(1000)                                  ; let Meet Manager settle before keystrokes
 
     ; Branches "both" and "adjudicate": pull in CTS times first.
     if (mode = "both" || mode = "adjudicate") {
+        SetStep(++step)
         Log("--> Pull CTS times (F3)")
         if !SendToMM("{F3}")                     ; F3: get CTS (GEN7) times into Meet Manager
             return
@@ -156,6 +326,7 @@ RunMeetManager(action, advanceKey) {
     }
 
     ; All branches: the Dolphin steps.
+    SetStep(++step)
     Log("--> Select Race")
     if !SendToMM("^w")                           ; Ctrl+W: open the dolphin race picker
         return
@@ -164,6 +335,7 @@ RunMeetManager(action, advanceKey) {
         return
     Sleep(3000)                                  ; wait for the race to load
 
+    SetStep(++step)
     Log("--> Verify Dolphin race")
     if !SendToMM("a")                            ; a: verify the Dolphin race
         return
@@ -171,6 +343,7 @@ RunMeetManager(action, advanceKey) {
 
     ; Branch "adjudicate" only: adjudicate the CTS + Dolphin times, before advancing.
     if (mode = "adjudicate") {
+        SetStep(++step)
         Log("--> Adjudicate times (Ctrl+K, Enter)")
         if !SendToMM("^k")                       ; Ctrl+K: open Meet Manager's adjudicate step
             return
@@ -180,21 +353,25 @@ RunMeetManager(action, advanceKey) {
         Sleep(1000)                              ; let it finish before advancing
     }
 
+    SetStep(++step)
     Log("--> Advance to next heat/event")
     if !SendToMM(advanceKey)                     ; F5 / Ctrl+F5: advance to the next heat / event, ready for the next run
         return
     Sleep(5000)                                  ; wait for Meet Manager to advance
 
+    SetStep(++step)
     Log("--> Resync Meet Manager")
     if !SendToMM("^d")                           ; Ctrl+D: resync the Meet Manager client with the Meet Manager Access database
         return
 
     ; No longer switches back to Dolphin5 afterwards (Meet Manager stays in front).
     Log("--- Complete ---")
+    BoxDone()
 }
 
 ; Asks CTSTracking which branch to run: "none", "dolphin", "both" or "adjudicate".
-; Anything else (server down, timeout, error, odd reply) means "none" -- leave Meet Manager alone.
+; Anything else (server down, timeout, error, odd reply) means "none" -- leave Meet Manager alone,
+; and the box shows it in red so it isn't missed.
 AskImportMode() {
     global SERVER_FILE, FALLBACK_SERVER
     server := FALLBACK_SERVER
@@ -212,14 +389,16 @@ AskImportMode() {
         if (req.Status = 200 && (reply = "none" || reply = "dolphin" || reply = "both" || reply = "adjudicate"))
             return reply
         Log("[WARN] CTSTracking reply not understood (status " req.Status ", '" reply "') -- No MM")
+        BoxError("CTSTracking reply not understood -- Meet Manager left alone")
     } catch {
         Log("[WARN] CTSTracking not reachable at " server " -- No MM")
+        BoxError("CTSTracking not reachable -- Meet Manager left alone")
     }
     return "none"
 }
 
-; Sends keys only if Meet Manager is the window in front; otherwise logs and returns false
-; so the sequence stops instead of typing into the wrong program.
+; Sends keys only if Meet Manager is the window in front; otherwise logs, shows the error
+; and returns false so the sequence stops instead of typing into the wrong program.
 ; Accepts any Meet Manager window (Ctrl+W opens a race-picker dialog, not "Run the Meet"),
 ; by matching the active window's process to Run the Meet's process.
 SendToMM(keys) {
@@ -233,7 +412,7 @@ SendToMM(keys) {
     if (mmPid != activePid) {
         active := ""
         try active := WinGetTitle("A")
-        Log("[ERROR] Meet Manager lost focus (active: " active ") -- stopped before sending " keys)
+        Fail("Meet Manager lost focus (active: " active ") -- stopped before sending " keys)
         return false
     }
     Send(keys)
