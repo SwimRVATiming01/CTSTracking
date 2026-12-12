@@ -135,6 +135,9 @@ def _is_under_watch_dir(filepath):
     return file_dir_abs == watch_dir_abs or file_dir_abs.startswith(watch_dir_abs + os.sep)
 
 
+_TYPE_SUBFOLDERS = {"xml", "do3"}
+
+
 def _folder_machine_id(filepath):
     """
     Derive a machine/unit identity from a file's parent folder, for files
@@ -161,6 +164,13 @@ def _folder_machine_id(filepath):
     file_dir_abs = os.path.abspath(os.path.dirname(filepath))
     if file_dir_abs == os.path.abspath(config.WATCH_DIR):
         return None
+    # Client 2.3.1+ nests files by type: <PC folder>\xml, <PC folder>\do3.
+    # The PC is the folder above that.
+    if os.path.basename(file_dir_abs).lower() in _TYPE_SUBFOLDERS:
+        parent = os.path.dirname(file_dir_abs)
+        if parent == os.path.abspath(config.WATCH_DIR):
+            return None
+        return os.path.basename(parent)
     return os.path.basename(file_dir_abs)
 
 
@@ -247,8 +257,11 @@ def _start_health_check(observer, handler):
     WATCH_DIR watch is re-armed. Only files newer than server start count,
     so a restart never re-ingests the existing backlog.
     """
-    exts = {e.lower() for e in (config.GEN_EXTENSION, config.DOLPHIN_EXTENSION,
-                                config.DOLPHIN5_XML_EXTENSION)}
+    exts = {e.lower() for e in (config.GEN_EXTENSION, config.DOLPHIN5_XML_EXTENSION)}
+    # .do3 only counts while Dolphin4 ingestion is on; otherwise the copies in
+    # each PC's do3 folder would be flagged as "missed" on every pass.
+    if config.INGEST_DOLPHIN_ENABLED:
+        exts.add(config.DOLPHIN_EXTENSION.lower())
     started = time.time()
 
     def loop():

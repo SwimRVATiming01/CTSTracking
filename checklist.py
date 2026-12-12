@@ -149,10 +149,12 @@ _CLIENT_TYPES = {
 
 def _folder_type(name):
     """Which row an unclaimed share folder belongs to: Dolphin PCs relay .xml
-    there, GEN7 PCs write .gen, so any .xml means Dolphin."""
+    there (client 2.3.1+: into xml and do3 subfolders), GEN7 PCs write
+    .gen, so any .xml or an xml/do3 subfolder means Dolphin."""
     try:
         with os.scandir(os.path.join(config.WATCH_DIR, name)) as it:
-            if any(e.name.lower().endswith(".xml") for e in it):
+            if any(e.name.lower().endswith(".xml")
+                   or (e.is_dir() and e.name.lower() in ("xml", "do3")) for e in it):
                 return "Dolphin5"
     except OSError:
         pass

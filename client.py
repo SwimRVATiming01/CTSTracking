@@ -69,9 +69,11 @@ MACHINE_ID = platform.node().replace(" ", "_") or "UNKNOWN"
 # GEN7 and Dolphin rows; None until set, or if the prompt was closed.
 MACHINE_TYPE = None
 
-# Dolphin4 (.do3) and Dolphin5 (.xml + .do3) both save here. Dolphin5 used to
-# write straight to the share, but crashed doing so (2026-10-10), so it now
-# writes locally and is relayed like Dolphin4.
+# Dolphin5 saves each race's .xml + .do3 here. It used to write straight to
+# the share, but crashed doing so (2026-10-10), so it now writes locally and
+# this client relays both: .xml to <share subfolder>\xml (CTSTracking reads
+# it), .do3 to <share subfolder>\do3 (the recorder re-imports it into Meet
+# Manager). Dolphin4 support retired 2026-12-12.
 DOLPHIN_WATCH_FOLDER = r"C:\CTSDolphin"
 
 # Network path to server watch folder — same on every client machine
@@ -195,8 +197,8 @@ def get_share_subfolder_name():
 
 
 def dolphin5_running():
-    """True if Dolphin5 is running. Decides whether this is a Dolphin5
-    machine (forward .xml, keep .do3 local) or Dolphin4 (forward .do3)."""
+    """True if Dolphin5 is running. Reported in the heartbeat (the checklist
+    flags Dolphin5 open without its AHK); no longer affects forwarding."""
     if _PSUTIL:
         try:
             return any((p.info["name"] or "").lower() == DOLPHIN5_PROCESS_NAME
@@ -221,23 +223,6 @@ def get_file_ctime(filepath):
         return datetime.fromtimestamp(os.path.getctime(filepath))
     except OSError:
         return datetime.now()
-
-
-def build_dest_filename(original_filename, machine_id, ctime=None):
-    """
-    Build the forwarded filename.
-
-    Dolphin (.do3):  039-000-00F0073.do3 -> 039-000-00F0073__MACHINEID__YYYYMMDDTHHMMSS.do3
-                     (no timestamp in name, embed ctime)
-
-    Dolphin5 (.xml): unchanged -- CTSTracking parses the original name and
-                     takes the machine identity from the subfolder instead.
-    """
-    stem, ext = os.path.splitext(original_filename)
-    if ext.lower() == ".xml":
-        return original_filename
-    timestamp = (ctime or datetime.now()).strftime("%Y%m%dT%H%M%S")
-    return f"{stem}__{machine_id}__{timestamp}{ext}"
 
 
 def wait_for_file_ready(filepath, stable_seconds=0.5, timeout=30, poll_interval=0.25):
@@ -274,13 +259,18 @@ def wait_for_file_ready(filepath, stable_seconds=0.5, timeout=30, poll_interval=
     return False
 
 
+# Share subfolder per file type, inside this PC's ip<octet>_<computer> folder.
+TYPE_SUBFOLDERS = {".xml": "xml", ".do3": "do3"}
+
+
 def copy_to_server(src_path, dest_filename):
     """
-    Copy file to server watch folder with retry logic.
+    Copy file to <share>/<this PC's folder>/<xml|do3> with retry logic.
     Failures are logged but never crash the client or affect timing software.
     Returns True on success, False after all retries exhausted.
     """
-    dest_folder = os.path.join(SERVER_WATCH_FOLDER, SHARE_SUBFOLDER)
+    type_folder = TYPE_SUBFOLDERS[os.path.splitext(dest_filename)[1].lower()]
+    dest_folder = os.path.join(SERVER_WATCH_FOLDER, SHARE_SUBFOLDER, type_folder)
     dest_path = os.path.join(dest_folder, dest_filename)
 
     for attempt in range(1, RETRY_ATTEMPTS + 1):
@@ -289,7 +279,7 @@ def copy_to_server(src_path, dest_filename):
                 raise OSError(f"Server watch folder not accessible: {SERVER_WATCH_FOLDER}")
             os.makedirs(dest_folder, exist_ok=True)
             shutil.copy2(src_path, dest_path)
-            log.info(f"Forwarded: {SHARE_SUBFOLDER}\\{dest_filename}")
+            log.info(f"Forwarded: {SHARE_SUBFOLDER}\\{type_folder}\\{dest_filename}")
             return True
         except OSError as e:
             if attempt < RETRY_ATTEMPTS:
@@ -489,7 +479,7 @@ WATCHED_EXTENSIONS = {".xml", ".do3"}
 
 class ForwardHandler(FileSystemEventHandler):
     """
-    Detects new .xml and .do3 files in the Dolphin folder (and re-saved .xml).
+    Detects new and re-saved .xml and .do3 files in the Dolphin folder.
     Captures ctime immediately on detection, debounces, then forwards.
     """
 
@@ -532,11 +522,10 @@ class ForwardHandler(FileSystemEventHandler):
                 self._pending[event.dest_path] = (ctime, time.time() + DEBOUNCE_SECONDS)
 
     def on_modified(self, event):
-        # Dolphin5 may re-save a race's .xml after an edit; resend it. .do3
-        # stays create-only. Each write pushes the debounce back.
+        # Dolphin5 may re-save a race's files after an edit; resend them so the
+        # share has the latest. Each write pushes the debounce back.
         path = event.src_path
-        if not event.is_directory and self._should_handle(path) \
-                and os.path.splitext(path)[1].lower() == ".xml":
+        if not event.is_directory and self._should_handle(path):
             with self._lock:
                 ctime = self._pending.get(path, (get_file_ctime(path), 0))[0]
                 self._pending[path] = (ctime, time.time() + DEBOUNCE_SECONDS)
@@ -546,20 +535,14 @@ class ForwardHandler(FileSystemEventHandler):
             log.warning(f"File gone before processing: {filepath}")
             return
         filename = os.path.basename(filepath)
-        # Dolphin5 writes both .xml and .do3 per race; CTSTracking only wants
-        # its .xml. Dolphin4 only writes .do3, which is still needed.
-        is_xml = filename.lower().endswith(".xml")
-        if is_xml != dolphin5_running():
-            reason = ("Dolphin5 running -- its .do3 stays local" if not is_xml
-                      else "Dolphin5 not running -- not a Dolphin5 race result")
-            log.info(f"Not forwarded: {filename} ({reason})")
-            return
         if not wait_for_file_ready(filepath):
             log.error(f"Skipping {filename}: file never became ready (still empty or changing)")
             return
-        dest_filename = build_dest_filename(filename, MACHINE_ID, ctime)
-        log.info(f"Processing: {filename} -> {dest_filename}")
-        copy_to_server(filepath, dest_filename)
+        # Both types keep Dolphin5's own name: CTSTracking parses the .xml name,
+        # and Meet Manager imports .do3 by name. The PC's share folder keeps
+        # the pools apart.
+        log.info(f"Processing: {filename}")
+        copy_to_server(filepath, filename)
 
 
 # ===========================================================================

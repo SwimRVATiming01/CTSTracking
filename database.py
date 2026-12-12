@@ -1407,7 +1407,8 @@ CHECKLIST_GEN7_CLIENTS_NOTE = (
 CHECKLIST_DOLPHIN_CLIENTS_NOTE = (
     "CTS_Client.exe -- every Dolphin5 PC (one per pool), installed in C:\\CTSClient:\n"
     "- Reports here under the computer name every 30s: type, AHK scripts, Vicreo, programs, share access\n"
-    "- Copies .xml from C:\\CTSDolphin to its share subfolder (.do3 as backup)\n"
+    "- Copies each race's files from C:\\CTSDolphin to its share folder: .xml to \\xml (CTSTracking reads these),\n"
+    "  .do3 to \\do3 (for the recorder to re-import into Meet Manager; CTSTracking ignores them)\n"
     "- Writes C:\\CTSClient\\server.txt so the Dolphin5 AHK can find this server\n"
     "\n"
     "Dolphin5_v<version>.ahk -- same script on both pools, key presses only:\n"
