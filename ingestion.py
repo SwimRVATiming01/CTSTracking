@@ -16,7 +16,7 @@ from datetime import datetime, timedelta
 import config
 from database import (
     get_active_meet, get_conn, get_write_conn, _log_ingestion,
-    get_companion_configs, get_dolphin5_configs,
+    get_companion_configs, get_dolphin5_configs, link_races,
     wipe_database, create_meet, export_race_log_csv, snapshot_db,
 )
 from parsers import (
@@ -269,6 +269,11 @@ def import_schedule(filepath, meet_id, session_override=None, append=False):
         f"{stats['skipped']} overrides preserved, {len(stats['errors'])} errors"
     )
     _log_ingestion(os.path.basename(filepath), "schedule", None, None, "imported")
+    # Imports replace schedule rows (new ids): re-link every race in the meet.
+    try:
+        link_races(meet_id)
+    except Exception as e:
+        log.warning(f"Race linking after import failed: {e}")
     return stats
 
 
@@ -406,6 +411,7 @@ def ingest_cts_file(filepath):
         return {"status": "pending", "message": "No active meet"}
 
     race_id = _write_race_log_from_cts(cts_data, fn, active["meet_id"], filename)
+    _link_quietly(active["meet_id"])
     matched = _attempt_dolphin_correlation(race_id, fn.get("file_time"))
     _attempt_dolphin5_correlation(race_id, fn.get("file_time"))
     status = "matched" if matched else "pending"
@@ -686,6 +692,14 @@ def ingest_dolphin5_file(filepath, machine_id_hint=None):
         return {"status": "pending", "message": "Saved to pending"}
 
 
+def _link_quietly(meet_id):
+    """Link a newly written race to its schedule row; never breaks ingestion."""
+    try:
+        link_races(meet_id)
+    except Exception as e:
+        log.warning(f"Race linking failed: {e}")
+
+
 def ingest_gen_file(filepath, machine_id_hint=None):
     """
     Full Gen7 native .gen ingestion pipeline.
@@ -735,6 +749,7 @@ def ingest_gen_file(filepath, machine_id_hint=None):
 
     race_id = _write_race_log_from_gen(gen_data, race_num, file_time, active["meet_id"], filename,
                                        source_machine=machine_id_hint)
+    _link_quietly(active["meet_id"])
     matched = _attempt_dolphin_correlation(race_id, file_time)
     _attempt_dolphin5_correlation(race_id, file_time, machine_id_hint,
                                   gen_data.get("event_id"), gen_data.get("heat"))
@@ -935,6 +950,10 @@ def _apply_session_map(events, meet_id, filename, breaks=None):
     if unmatched:
         log.warning(f"Session report {filename}: no schedule match for event(s) {unmatched} in meet {meet_id}")
     log.info(f"Session report {filename}: updated session for {updated} schedule row(s), meet={meet_id}")
+    try:
+        link_races(meet_id)   # session report start times feed the time rule
+    except Exception as e:
+        log.warning(f"Race linking after session report failed: {e}")
     return {"rows_updated": updated, "unmatched_events": unmatched,
             "breaks": len(breaks) if breaks is not None else None}
 

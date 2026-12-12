@@ -212,6 +212,7 @@ DASHBOARD_HTML = """
     /* Badges */
     .badge { display:inline-block; padding:1px 4px; border-radius:3px; font-size:10px; }
     .badge-green  { background:#1a4a1a; color:#6bff6b; }
+    .badge-round  { background:#23304f; color:#9fb4e0; margin-left:4px; font-size:9px; }
     .badge-yellow { background:#4a4a00; color:#ffd700; }
     .badge-gray   { background:#2a2a2a; color:#888; }
 
@@ -1600,6 +1601,13 @@ function renderBreaksList() {
   ).join('');
 }
 
+// Small P / F / TF tag from the program's heat type, so the prelims and
+// finals rows of the same event+heat can be told apart at a glance.
+function roundBadge(heatType) {
+  const short = {'Prelims': 'P', 'Finals': 'F', 'Timed Finals': 'TF'}[heatType];
+  return short ? ' <span class="badge badge-round" title="' + heatType + '">' + short + '</span>' : '';
+}
+
 // Returns "3 · A" when heat_label ends with a final letter, otherwise just heat number.
 function heatDisplay(heat, heat_label) {
   if (!heat_label) return heat;
@@ -1708,7 +1716,7 @@ function renderRow(row) {
 
   return '<tr class="' + cls + '" data-key="' + rowKey(row).replace(/"/g, '&quot;') + '">' +
     evCell +
-    '<td>' + heatDisplay(row.heat, row.heat_label) + '</td>' +
+    '<td>' + heatDisplay(row.heat, row.heat_label) + roundBadge(row.heat_type) + '</td>' +
     '<td>' + (projectedTimeFor(row) || '\u2014') + '</td>' +
     '<td>' + delta + '</td>' +
     lanes +

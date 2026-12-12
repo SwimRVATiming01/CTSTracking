@@ -311,6 +311,7 @@ def init_db():
             "ALTER TABLE checklist_items ADD COLUMN notes TEXT",
             "ALTER TABLE schedule ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0",
             "ALTER TABLE schedule_breaks ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE race_log ADD COLUMN schedule_id INTEGER",
             *DOLPHIN5_COLUMN_MIGRATIONS,
         ]:
             try:
@@ -319,8 +320,104 @@ def init_db():
                 pass  # Column already exists
     _seed_checklist_items()
     _backfill_checklist_notes()
+    link_active_meet()
     _split_timing_clients_item()
     log.info("Database ready.")
+
+
+# ===========================================================================
+# RACE -> SCHEDULE ROW LINKING (2026-12-12)
+# ===========================================================================
+# The same event+heat can appear on more than one schedule row (prelims in
+# the morning, finals at night). Each race is linked to exactly one row via
+# race_log.schedule_id, so each row shows its own race. Hybrid rule:
+#   1. GEN7's round letter (from the .gen name) picks the row whose type fits
+#      (P -> Prelims/Timed Finals, F -> Finals/Timed Finals) when exactly one
+#      row fits. Reliable when GEN7's sessions are built from per-session
+#      .sch files (12-12: 310/310 prelims were P, 55/55 finals F).
+#   2. Otherwise the row scheduled closest to when the race happened.
+#   3. Guard: if the letter's row is more than LINK_LETTER_MAX_HOURS from the
+#      race while another row is closer, time wins (a day when GEN7 sessions
+#      were loaded the old way, everything marked P -- 10-25).
+# Re-run for the whole meet after every schedule import/append/session
+# report/heat change and every new race; imports re-number schedule rows.
+# Races with no link (NULL, or a since-deleted row) fall back to event+heat.
+
+LINK_LETTER_MAX_HOURS = 3
+_ROUND_FITS = {"P": ("Prelims", "Timed Finals"), "F": ("Finals", "Timed Finals")}
+_FAR = 10 ** 6
+
+
+def _minutes_of_day(hhmm):
+    try:
+        h, m = hhmm.split(":")[:2]
+        return int(h) * 60 + int(m)
+    except (AttributeError, ValueError):
+        return None
+
+
+def _choose_schedule_row(race, rows):
+    """(schedule id, reason) for one race among its same event+heat rows."""
+    if len(rows) == 1:
+        return rows[0]["id"], "only row"
+    rt = race["cts_file_time"] or ""
+    race_min = _minutes_of_day(rt[11:16]) if len(rt) >= 16 else None
+
+    def dist(r):
+        t = _minutes_of_day(r["sched_time"])
+        return abs(t - race_min) if (t is not None and race_min is not None) else _FAR
+
+    by_time = min(rows, key=lambda r: (dist(r), r["heat_order"] or 0))
+    fits = [r for r in rows if r["heat_type"] in _ROUND_FITS.get((race["round"] or "").upper(), ())]
+    if len(fits) == 1:
+        pick = fits[0]
+        if pick["id"] != by_time["id"] and LINK_LETTER_MAX_HOURS * 60 < dist(pick) < _FAR:
+            return by_time["id"], (f"time -- letter {race['round']} pointed to a {pick['heat_type']} "
+                                   f"row {dist(pick) // 60}h+ from the race")
+        if pick["id"] == by_time["id"]:
+            return pick["id"], "letter (agrees with time)"
+        return pick["id"], f"letter -- time alone would pick the {by_time['heat_type']} row"
+    return by_time["id"], "time"
+
+
+def link_races(meet_id):
+    """Link every race in the meet to one schedule row; returns how many
+    links changed. Cheap enough to run after every change."""
+    with get_conn() as conn:
+        sched = conn.execute(
+            """SELECT id, event_id, heat, heat_type, heat_order,
+                      COALESCE(override_start, session_report_start, projected_start) AS sched_time
+               FROM schedule WHERE meet_id=?""", (meet_id,)).fetchall()
+        races = conn.execute(
+            "SELECT id, event_id, heat, round, cts_file_time, schedule_id FROM race_log WHERE meet_id=?",
+            (meet_id,)).fetchall()
+    groups = {}
+    for s in sched:
+        groups.setdefault((str(s["event_id"]), str(s["heat"])), []).append(s)
+    changes = []
+    for r in races:
+        rows = groups.get((str(r["event_id"]), str(r["heat"])))
+        new_id, reason = _choose_schedule_row(r, rows) if rows else (None, "no row")
+        if new_id != r["schedule_id"]:
+            changes.append((new_id, r["id"]))
+            if rows and len(rows) > 1:
+                log.info(f"Race {r['id']} (E{r['event_id']} H{r['heat']} round {r['round'] or '-'}) "
+                         f"-> schedule row {new_id} by {reason}")
+    if changes:
+        with get_write_conn() as conn:
+            conn.executemany("UPDATE race_log SET schedule_id=? WHERE id=?", changes)
+    return len(changes)
+
+
+def link_active_meet():
+    """link_races for the active meet, never raising: called after imports,
+    heat changes and new races, where a linking hiccup must not break them."""
+    try:
+        active = get_active_meet()
+        if active:
+            link_races(active["meet_id"])
+    except Exception as e:
+        log.warning(f"Race linking failed: {e}")
 
 
 # ===========================================================================
@@ -417,6 +514,7 @@ def override_start_time(meet_id, session, event_id, heat, new_time):
             "UPDATE schedule SET override_start=? WHERE meet_id=? AND session=? AND event_id=? AND heat=?",
             (new_time, meet_id, session, event_id, heat)
         )
+    link_races(meet_id)
     return result.rowcount > 0
 
 
@@ -426,6 +524,7 @@ def clear_override(meet_id, session, event_id, heat):
             "UPDATE schedule SET override_start=NULL WHERE meet_id=? AND session=? AND event_id=? AND heat=?",
             (meet_id, session, event_id, heat)
         )
+    link_races(meet_id)
     return result.rowcount > 0
 
 
@@ -467,6 +566,7 @@ def add_manual_heat(meet_id, session, event_id, event_name, heat,
              heat_label, heat_type, projected_start, max_order + 1)
         )
     log.info(f"Manual heat added: meet={meet_id} event={event_id} heat={heat}")
+    link_races(meet_id)
     return True
 
 
@@ -649,6 +749,7 @@ def get_race_dashboard(meet_id, session=None, db_path=None, include_hidden=False
                     WHERE rh.meet_id = s.meet_id
                     AND rh.event_id = s.event_id
                     AND rh.heat = s.heat
+                    AND (rh.schedule_id = s.id OR rh.schedule_id IS NULL OR NOT EXISTS (SELECT 1 FROM schedule sx WHERE sx.id = rh.schedule_id))
                     AND rh.cts_race_num IS NOT NULL
                     ORDER BY rh.cts_file_time ASC
                 )
@@ -659,6 +760,7 @@ def get_race_dashboard(meet_id, session=None, db_path=None, include_hidden=False
                     WHERE rh.meet_id = s.meet_id
                     AND rh.event_id = s.event_id
                     AND rh.heat = s.heat
+                    AND (rh.schedule_id = s.id OR rh.schedule_id IS NULL OR NOT EXISTS (SELECT 1 FROM schedule sx WHERE sx.id = rh.schedule_id))
                     AND rh.dolphin_race_num IS NOT NULL
                     ORDER BY rh.cts_file_time ASC
                 )
@@ -673,6 +775,7 @@ def get_race_dashboard(meet_id, session=None, db_path=None, include_hidden=False
                 WHERE rl.meet_id = s.meet_id
                 AND rl.event_id = s.event_id
                 AND rl.heat = s.heat
+                AND (rl.schedule_id = s.id OR rl.schedule_id IS NULL OR NOT EXISTS (SELECT 1 FROM schedule sx WHERE sx.id = rl.schedule_id))
                 ORDER BY
                     CASE WHEN rl.source = 'gen' THEN 0 ELSE 1 END,
                     rl.cts_race_num DESC
@@ -712,6 +815,7 @@ def get_race_dashboard(meet_id, session=None, db_path=None, include_hidden=False
                 "ALTER TABLE pending_dolphin ADD COLUMN dolphin_source_format TEXT NOT NULL DEFAULT 'do3'",
                 "ALTER TABLE schedule ADD COLUMN session_report_imported_at TEXT",
                 "ALTER TABLE schedule ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0",
+                "ALTER TABLE race_log ADD COLUMN schedule_id INTEGER",
                 *DOLPHIN5_COLUMN_MIGRATIONS,
             ]:
                 try:
@@ -952,6 +1056,7 @@ def get_harvested_times(meet_id, session=None):
                 WHERE rl.meet_id = s.meet_id
                 AND rl.event_id = s.event_id
                 AND rl.heat = s.heat
+                AND (rl.schedule_id = s.id OR rl.schedule_id IS NULL OR NOT EXISTS (SELECT 1 FROM schedule sx WHERE sx.id = rl.schedule_id))
                 ORDER BY
                     CASE WHEN rl.source = 'gen' THEN 0 ELSE 1 END,
                     rl.cts_race_num DESC
