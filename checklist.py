@@ -147,6 +147,22 @@ _CLIENT_TYPES = {
 }
 
 
+# Reported programs each PC type should run (lower-case exe names). Vicreo
+# has its own line. VirtualHere carries Meet Manager's USB link on the
+# Dolphin PCs; on a GEN7 PC it shows only if it happens to be running.
+_EXPECTED_PROGRAMS = {
+    "GEN7":     {"gen7swimming.exe"},
+    "Dolphin5": {"dolphin50.exe", "vhui64.exe"},
+}
+
+# Friendlier names for the checklist (vhui64.exe was once mistaken for Vicreo).
+_PROGRAM_NAMES = {
+    "gen7swimming.exe": "GEN7 (gen7swimming.exe)",
+    "dolphin50.exe":    "Dolphin5 (dolphin50.exe)",
+    "vhui64.exe":       "VirtualHere (vhui64.exe)",
+}
+
+
 def _folder_type(name):
     """Which row an unclaimed share folder belongs to: Dolphin PCs relay .xml
     there (client 2.3.1+: into xml and do3 subfolders), GEN7 PCs write
@@ -230,10 +246,17 @@ def _check_timing_clients(params, context):
         lines.append("  - " + (_line(True, "Vicreo") if c.get("vicreo_running")
                                else _line(None, "Vicreo not running")))
         # Client 2.2.0+: the programs listed in client.py's REPORTED_PROGRAMS.
-        # Informational, like Vicreo: green if running, grey if not.
+        # Informational, like Vicreo: green if running, grey if not. In a
+        # typed row only the programs that type is expected to run are
+        # listed (no grey "GEN7 not running" on a Dolphin PC); anything else
+        # appears only while it is actually running. Untyped PCs list all.
+        expected = _EXPECTED_PROGRAMS.get(ctype) if typed else None
         for prog, running in programs.items():
-            lines.append("  - " + (_line(True, prog) if running
-                                   else _line(None, f"{prog} not running")))
+            if expected is not None and prog.lower() not in expected and not running:
+                continue
+            name = _PROGRAM_NAMES.get(prog.lower(), prog)
+            lines.append("  - " + (_line(True, name) if running
+                                   else _line(None, f"{name} not running")))
 
     # Share folders no online client claims: a renamed machine, a changed IP,
     # or a machine whose client isn't running. Typed rows sort them by contents.
