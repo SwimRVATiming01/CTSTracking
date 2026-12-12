@@ -183,6 +183,12 @@ SNAPSHOT_KEEP_COUNT = 0   # 0 = keep all snapshots, never auto-delete
 # Seconds to wait after a file is detected before reading it.
 # Prevents reading a file that is still being written.
 WATCHDOG_DEBOUNCE_SECONDS = 2.0
+# A Meet Manager CSV (program / session report) with the same name and the
+# exact same contents as one already handled this many seconds ago is
+# ignored. The polling watcher's 3-4s scan of the share outlasts the debounce
+# above, so one MM export was routinely seen twice (2026-12-12: a program
+# got approved, wiped and imported twice). Changed re-exports still count.
+CSV_DEDUPE_SECONDS = 120
 
 # Watcher health check (watchdog_monitor._start_health_check): how often to
 # re-list WATCH_DIR for result files the watcher never picked up, and how old

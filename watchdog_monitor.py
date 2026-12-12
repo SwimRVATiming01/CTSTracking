@@ -3,6 +3,7 @@ watchdog_monitor.py - File system watchdog for CTS, Dolphin, and schedule files.
 """
 
 import logging
+import hashlib
 import os
 import threading
 import time
@@ -29,6 +30,7 @@ class IngestHandler(FileSystemEventHandler):
 
     def __init__(self):
         self._pending = {}   # filepath -> scheduled fire time
+        self._csv_seen = {}  # CSV path -> (sha1, time handled), for _is_repeat_csv
         self._seen = set()   # normalized paths already handed to _process (health check)
         self._lock = threading.Lock()
         self._start_debounce_loop()
@@ -71,6 +73,21 @@ class IngestHandler(FileSystemEventHandler):
         with self._lock:
             self._pending[path] = time.time() + config.WATCHDOG_DEBOUNCE_SECONDS
 
+    def _is_repeat_csv(self, filepath):
+        """True if this CSV, byte for byte, was already handled within
+        CSV_DEDUPE_SECONDS. Unreadable files are never treated as repeats."""
+        try:
+            with open(filepath, "rb") as f:
+                digest = hashlib.sha1(f.read()).hexdigest()
+        except OSError:
+            return False
+        key = os.path.normcase(os.path.abspath(filepath))
+        now = time.time()
+        with self._lock:
+            last = self._csv_seen.get(key)
+            self._csv_seen[key] = (digest, now)
+        return bool(last) and last[0] == digest and now - last[1] <= config.CSV_DEDUPE_SECONDS
+
     def _process(self, filepath):
         with self._lock:
             self._seen.add(os.path.normcase(os.path.abspath(filepath)))
@@ -78,6 +95,10 @@ class IngestHandler(FileSystemEventHandler):
             return
         ext = os.path.splitext(filepath)[1].lower()
         filename = os.path.basename(filepath)
+        if ext == config.SCHEDULE_EXTENSION.lower() and self._is_repeat_csv(filepath):
+            log.info(f"Watchdog ignored repeat: {filename} (identical to the copy handled "
+                     f"within {config.CSV_DEDUPE_SECONDS}s)")
+            return
         log.info(f"Watchdog detected: {filename}")
 
         # CSVs are ingested as schedules/session reports from either SCHEDULE_DIR
