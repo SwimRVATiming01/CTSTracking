@@ -3741,6 +3741,7 @@ def api_heartbeat():
     with _clients_lock:
         _clients[machine_id] = {
             "machine_id":     machine_id,
+            "machine_type":   data.get("machine_type"),
             "last_seen":      datetime.now(),
             "ahk_scripts":    data.get("ahk_scripts", []),
             "vicreo_running": data.get("vicreo_running"),
@@ -3770,6 +3771,7 @@ def _client_rows():
         rows = [
             {
                 "machine_id":     c["machine_id"],
+                "machine_type":   c.get("machine_type"),
                 "online":         (now - c["last_seen"]).total_seconds() <= HEARTBEAT_STALE,
                 "last_seen":      c["last_seen"].strftime("%H:%M:%S"),
                 "ahk_scripts":    c["ahk_scripts"],

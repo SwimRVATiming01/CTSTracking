@@ -54,7 +54,7 @@ except ImportError:
 
 # Bump on every rebuild of dist/CTS_Client.exe. CTSTracking reads this line
 # from its own copy of client.py and flags machines reporting anything else.
-CLIENT_VERSION = "2.3.0"
+CLIENT_VERSION = "2.3.1"
 
 # Where the .exe must be deployed on every machine. Running it from Google
 # Drive (or anything synced) breaks updates -- the running .exe is locked --
@@ -63,6 +63,11 @@ EXPECTED_INSTALL_DIR = r"C:\CTSClient"
 
 # Machine ID pulled from Windows computer name
 MACHINE_ID = platform.node().replace(" ", "_") or "UNKNOWN"
+
+# "GEN7" / "Dolphin5", set at startup by run_window (detected or chosen in the
+# prompt). Reported in the heartbeat so the checklist can sort PCs into its
+# GEN7 and Dolphin rows; None until set, or if the prompt was closed.
+MACHINE_TYPE = None
 
 # Dolphin4 (.do3) and Dolphin5 (.xml + .do3) both save here. Dolphin5 used to
 # write straight to the share, but crashed doing so (2026-10-10), so it now
@@ -361,6 +366,7 @@ def _gather_status():
 
     return {
         "machine_id":       MACHINE_ID,
+        "machine_type":     MACHINE_TYPE,
         "client_version":   CLIENT_VERSION,
         "install_dir":      INSTALL_DIR,
         "install_ok":       INSTALL_OK,
@@ -619,7 +625,9 @@ def run_window(observer):
     root = tk.Tk()
     root.withdraw()
 
+    global MACHINE_TYPE
     kind = launcher.detect_type() or ask_machine_type(root)
+    MACHINE_TYPE = kind
     if kind:
         log.info(f"Machine type: {kind}")
     else:

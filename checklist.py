@@ -138,23 +138,55 @@ def _share_machine_folders():
         return None
 
 
+# What each client type's row checks for. A client reports its type (client
+# 2.3.1+, from what it detected or was told at startup); older clients and ones
+# whose type prompt was closed report none and show grey in both rows.
+_CLIENT_TYPES = {
+    "GEN7":     {"program": "gen7swimming.exe", "ahk_prefix": "gen7",     "label": "GEN7"},
+    "Dolphin5": {"program": "dolphin50.exe",    "ahk_prefix": "dolphin5", "label": "Dolphin5"},
+}
+
+
+def _folder_type(name):
+    """Which row an unclaimed share folder belongs to: Dolphin PCs relay .xml
+    there, GEN7 PCs write .gen, so any .xml means Dolphin."""
+    try:
+        with os.scandir(os.path.join(config.WATCH_DIR, name)) as it:
+            if any(e.name.lower().endswith(".xml") for e in it):
+                return "Dolphin5"
+    except OSError:
+        pass
+    return "GEN7"
+
+
 def _check_timing_clients(params, context):
-    clients = context.get("clients", [])
-    if not clients:
-        return False, "No clients reporting in"
+    """params {"type": "GEN7"|"Dolphin5"} limits the row to that type of PC
+    (plus untyped ones, in grey); no type lists every client."""
+    want = params.get("type")
+    spec = _CLIENT_TYPES.get(want)
+    clients = [c for c in context.get("clients", [])
+               if not want or c.get("machine_type") in (want, None)]
     latest = _latest_client_version()
     lines = []
     any_online = False
-    dolphin5_problem = False
+    ahk_problem = False
     for c in clients:
-        any_online = any_online or c["online"]
+        ctype = c.get("machine_type")
+        typed = bool(want) and ctype == want
         line = f"{c['machine_id']}: {'online' if c['online'] else 'OFFLINE'}, last seen {c['last_seen']}"
         problems = []
+        ahk_missing = False
         scripts = list(dict.fromkeys(c.get("ahk_scripts") or []))
-        if c["online"] and c.get("dolphin5_running"):
-            if not any(x.lower().startswith("dolphin5") for x in scripts):
-                dolphin5_problem = True
-                problems.append("Dolphin5 open but no Dolphin5 AHK running")
+        programs = c.get("programs") or {}
+        # Program open with no matching AHK. Typed rows use their own program;
+        # the untyped (all-clients) row keeps the old Dolphin5-only rule.
+        check = spec if typed else (None if want else _CLIENT_TYPES["Dolphin5"])
+        if check and c["online"]:
+            prog_open = (c.get("dolphin5_running") if check is _CLIENT_TYPES["Dolphin5"]
+                         else programs.get(check["program"]))
+            if prog_open and not any(x.lower().startswith(check["ahk_prefix"]) for x in scripts):
+                problems.append(f"{check['label']} open but no {check['label']} AHK running")
+                ahk_missing = True
         if c.get("share_ok") is False:
             problems.append("share unreachable")
         # No C:\CTSDolphin is normal on a GEN7 machine -- only a problem
@@ -169,12 +201,15 @@ def _check_timing_clients(params, context):
             line += f" -> {folder}"
             if folder.startswith("ipunknown_"):
                 problems.append("no timing-network IP")
-        # Informational only -- no expected list, so nothing here fails the item.
-        # Every client should have Vicreo and at least one AHK script: green
-        # when present, grey placeholder line when not.
         if problems:
             line += f" ({', '.join(problems)})"
-        lines.append(_line(c["online"] and not problems, line))
+        if want and not typed:
+            # Untyped PC: shown in both rows, grey, never decides the row.
+            lines.append(_line(None, line + " -- type unknown (client older than 2.3.1, or type prompt closed)"))
+        else:
+            any_online = any_online or c["online"]
+            ahk_problem = ahk_problem or ahk_missing
+            lines.append(_line(c["online"] and not problems, line))
         # "  - " lines render as sub-bullets under the line above,
         # in this order: AHK scripts, client version, Vicreo, reported programs.
         if scripts:
@@ -194,18 +229,22 @@ def _check_timing_clients(params, context):
                                else _line(None, "Vicreo not running")))
         # Client 2.2.0+: the programs listed in client.py's REPORTED_PROGRAMS.
         # Informational, like Vicreo: green if running, grey if not.
-        for prog, running in (c.get("programs") or {}).items():
+        for prog, running in programs.items():
             lines.append("  - " + (_line(True, prog) if running
                                    else _line(None, f"{prog} not running")))
 
     # Share folders no online client claims: a renamed machine, a changed IP,
-    # or a machine whose client isn't running.
+    # or a machine whose client isn't running. Typed rows sort them by contents.
     folders = _share_machine_folders()
-    claimed = {c.get("share_folder") for c in clients if c["online"]}
+    claimed = {c.get("share_folder") for c in context.get("clients", []) if c["online"]}
     for name in folders or []:
-        if name not in claimed:
+        if name not in claimed and (not want or _folder_type(name) == want):
             lines.append(_line(None, f"Share folder {name}: no client reporting it"))
-    return any_online and not dolphin5_problem, "\n".join(lines)
+    if not any_online:
+        none = f"No {spec['label']} clients online" if spec else "No clients online"
+        lines.insert(0, _line(False, none))
+    # Same rule as before the split: red only if none online or an AHK is missing.
+    return any_online and not ahk_problem, "\n".join(lines)
 
 
 def _check_session_report_imported(params, context):

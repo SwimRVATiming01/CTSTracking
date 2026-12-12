@@ -319,6 +319,7 @@ def init_db():
                 pass  # Column already exists
     _seed_checklist_items()
     _backfill_checklist_notes()
+    _split_timing_clients_item()
     log.info("Database ready.")
 
 
@@ -1392,6 +1393,32 @@ CHECKLIST_TIMING_CLIENTS_NOTE = (
     "- Older scripts are retired to the \"old scripts\" folder on the shared drive"
 )
 
+# 2026-12-12: "Timing machine clients" split into one row per PC type. Each
+# client 2.3.1+ reports its type; older clients show grey in both rows.
+CHECKLIST_GEN7_CLIENTS_NOTE = (
+    "CTS_Client.exe -- every GEN7 PC, installed in C:\\CTSClient:\n"
+    "- Reports here under the computer name every 30s: type, AHK scripts, Vicreo, programs, share access\n"
+    "- Report only -- GEN7 writes .gen to the share itself\n"
+    "- Starts GEN7 and the GEN7 AHK (newest from \\\\CSAC-001\\swmeets8\\racenumbers\\ahk\\GEN7)\n"
+    "- Fails if no GEN7 PC is online, or GEN7 is open but no GEN7*.ahk is running\n"
+    "- Grey \"type unknown\" PCs: client older than 2.3.1, or its type prompt was closed"
+)
+
+CHECKLIST_DOLPHIN_CLIENTS_NOTE = (
+    "CTS_Client.exe -- every Dolphin5 PC (one per pool), installed in C:\\CTSClient:\n"
+    "- Reports here under the computer name every 30s: type, AHK scripts, Vicreo, programs, share access\n"
+    "- Copies .xml from C:\\CTSDolphin to its share subfolder (.do3 as backup)\n"
+    "- Writes C:\\CTSClient\\server.txt so the Dolphin5 AHK can find this server\n"
+    "\n"
+    "Dolphin5_v<version>.ahk -- same script on both pools, key presses only:\n"
+    "- Started by the client (newest from \\\\CSAC-001\\swmeets8\\racenumbers\\ahk\\Dolphin5)\n"
+    "- Closes Dolphin5's reset dialog; F14/F15 (pressed by Companion after its TCP reset) run the Meet Manager steps\n"
+    "- Each heat follows its pool's \"AHK MM import\" in Peripherals: No MM, Dolphin only, + CTS (F3), or + CTS + adjudicate (F3, Ctrl+K)\n"
+    "- Fails if no Dolphin5 PC is online, or Dolphin5 is open but no Dolphin5*.ahk is running\n"
+    "- Grey \"type unknown\" PCs: client older than 2.3.1, or its type prompt was closed"
+)
+
+
 # Every earlier wording; replaced automatically on startup if still unedited.
 _OLD_TIMING_CLIENTS_NOTES = (_OLD_TIMING_CLIENTS_NOTE, _OLD_TIMING_CLIENTS_NOTE_V2,
                              _OLD_TIMING_CLIENTS_NOTE_V3, _OLD_TIMING_CLIENTS_NOTE_V4)
@@ -1417,10 +1444,14 @@ def _checklist_seed():
         {"label": "Bitfocus Companion connected", "category": "auto",
          "checker_type": "companion_connected",
          "checker_params": "{}", "sort_order": 30},
-        {"label": "Timing machine clients", "category": "auto",
+        {"label": "GEN7 timing clients", "category": "auto",
          "checker_type": "timing_clients",
-         "checker_params": "{}", "sort_order": 40,
-         "notes": CHECKLIST_TIMING_CLIENTS_NOTE},
+         "checker_params": json.dumps({"type": "GEN7"}), "sort_order": 40,
+         "notes": CHECKLIST_GEN7_CLIENTS_NOTE},
+        {"label": "Dolphin timing clients", "category": "auto",
+         "checker_type": "timing_clients",
+         "checker_params": json.dumps({"type": "Dolphin5"}), "sort_order": 41,
+         "notes": CHECKLIST_DOLPHIN_CLIENTS_NOTE},
         {"label": "Dolphin5 TCP control", "category": "auto",
          "checker_type": "dolphin5_connected",
          "checker_params": "{}", "sort_order": 45},
@@ -1504,6 +1535,37 @@ def _backfill_checklist_notes():
             "AND (notes IS NULL OR notes='' OR notes IN (" + ",".join("?" * len(_OLD_TIMING_CLIENTS_NOTES)) + "))",
             (CHECKLIST_TIMING_CLIENTS_NOTE, *_OLD_TIMING_CLIENTS_NOTES)
         )
+
+
+def _split_timing_clients_item():
+    """2026-12-12: turn the single "Timing machine clients" row into "GEN7
+    timing clients" and add "Dolphin timing clients" right after it. Runs once:
+    after that no row has the old label. The old row keeps its id, position and
+    checked-off history; its notes are only replaced if still an auto version."""
+    with get_write_conn() as conn:
+        row = conn.execute(
+            "SELECT id, sort_order, notes FROM checklist_items "
+            "WHERE label='Timing machine clients' AND checker_type='timing_clients'"
+        ).fetchone()
+        if not row:
+            return
+        auto_notes = (None, "", CHECKLIST_TIMING_CLIENTS_NOTE, *_OLD_TIMING_CLIENTS_NOTES,
+                      # The FourMode wording, live until this split but never in the list above.
+                      CHECKLIST_TIMING_CLIENTS_NOTE.replace("Dolphin5_v<version>.ahk", "Dolphin5_FourMode.ahk"))
+        gen7_notes = CHECKLIST_GEN7_CLIENTS_NOTE if row["notes"] in auto_notes else row["notes"]
+        conn.execute(
+            "UPDATE checklist_items SET label='GEN7 timing clients', checker_params=?, notes=? WHERE id=?",
+            (json.dumps({"type": "GEN7"}), gen7_notes, row["id"])
+        )
+        conn.execute(
+            """INSERT INTO checklist_items
+               (label, category, checker_type, checker_params, sort_order, notes)
+               VALUES (?,?,?,?,?,?)""",
+            ("Dolphin timing clients", "auto", "timing_clients",
+             json.dumps({"type": "Dolphin5"}), row["sort_order"] + 1,
+             CHECKLIST_DOLPHIN_CLIENTS_NOTE)
+        )
+    log.info("Checklist: split 'Timing machine clients' into GEN7 and Dolphin rows.")
 
 
 def get_checklist_items(active_only=True):
