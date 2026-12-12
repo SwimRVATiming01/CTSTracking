@@ -97,7 +97,7 @@ class IngestHandler(FileSystemEventHandler):
                     return
                 result = ingest_cts_file(filepath)
             elif ext == config.GEN_EXTENSION.lower():
-                result = ingest_gen_file(filepath)
+                result = ingest_gen_file(filepath, machine_id_hint=_folder_machine_id(filepath))
             elif ext == config.DOLPHIN_EXTENSION.lower():
                 if not config.INGEST_DOLPHIN_ENABLED:
                     log.debug(f"Ignoring {filename}: .do3 ingestion disabled (INGEST_DOLPHIN_ENABLED=False)")

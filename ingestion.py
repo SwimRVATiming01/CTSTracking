@@ -16,6 +16,7 @@ from datetime import datetime, timedelta
 import config
 from database import (
     get_active_meet, get_conn, get_write_conn, _log_ingestion,
+    get_companion_configs, get_dolphin5_configs,
     wipe_database, create_meet, export_race_log_csv, snapshot_db,
 )
 from parsers import (
@@ -450,45 +451,135 @@ def ingest_dolphin_file(filepath):
         return {"status": "pending", "message": "Saved to pending"}
 
 
+# ---------------------------------------------------------------------------
+# Pools (2026-12-12). Every GEN7 and Dolphin5 file arrives in its PC's share
+# folder ip<octet>_<PC> (Dolphin5 via CTS_Client, .gen written by GEN7 itself).
+# The octet gives the PC's address; Peripherals says which pool that address
+# is: Companion host per pool = that pool's GEN7 PC, Dolphin5 host per pool =
+# its Dolphin5 PC. Looked up fresh on every match, so a pool swap counts at
+# once. A Dolphin5 file is never matched to the other pool's race; when either
+# pool is unknown (address not in Peripherals, or an old file with no folder)
+# matching falls back to the old pool-blind behavior.
+# ---------------------------------------------------------------------------
+
+def _folder_ip(folder):
+    m = re.match(r"ip(\d{1,3})(?:_|$)", folder or "", re.I)
+    return f"{config.TIMING_NETWORK_PREFIX}{m.group(1)}" if m else None
+
+
+def _pool_of(folder, kind):
+    """Pool 1/2 for a share folder, kind 'gen' (Companion hosts) or
+    'dolphin5' (Dolphin5 hosts); None if unknown."""
+    ip = _folder_ip(folder)
+    if not ip:
+        return None
+    try:
+        if kind == "gen":
+            hosts = {n: c.get("host") for n, c in get_companion_configs().items()}
+        else:
+            saved = get_dolphin5_configs()
+            hosts = {n: (saved.get(n) or {}).get("host") or (config.DOLPHIN5_CONFIGS.get(n) or {}).get("host")
+                     for n in (1, 2)}
+    except Exception as e:
+        log.warning(f"Pool lookup failed for {folder}: {e}")
+        return None
+    for n, host in hosts.items():
+        if host == ip:
+            return n
+    return None
+
+
+def _same_pool_ok(d5_pool, gen_pool):
+    """True unless both pools are known and differ."""
+    return d5_pool is None or gen_pool is None or d5_pool == gen_pool
+
+
+# Latest sign that Companion and Dolphin5 pools are swapped relative to each
+# other: a Dolphin5 file whose event+heat matched a race in the OTHER pool
+# within the event window, so it was held in pending. Shown on the dashboard
+# by /api/pool_mismatch. Junk files (wrong event) never set this.
+pool_mismatch = {"last": None, "detail": None, "count": 0}
+
+
+def _note_pool_mismatch(detail):
+    pool_mismatch["last"] = datetime.now().isoformat(timespec="seconds")
+    pool_mismatch["detail"] = detail
+    pool_mismatch["count"] += 1
+    log.warning(f"Pool mismatch: {detail}")
+
+
+def _check_cross_pool(rows, event_number, heat_number, d5_pool, gen_pool_of, filename):
+    """After a same-pool match failed: if one of the rows has this file's
+    event+heat but is in the other pool, record a likely pool swap and
+    return True (the file must then go to pending, NOT on to the time-only
+    match, which would pick a race from what is really the other pool)."""
+    if d5_pool is None or not event_number or not heat_number:
+        return False
+    for r in rows:
+        gp = gen_pool_of(r)
+        if gp is not None and gp != d5_pool and str(r["event_id"]) == str(event_number) \
+                and str(r["heat"]) == str(heat_number):
+            _note_pool_mismatch(
+                f"{filename} (Dolphin5 Pool {d5_pool}) has event {event_number} heat {heat_number}, "
+                f"but that race came from GEN7 Pool {gp}. Companion and Dolphin5 pool settings "
+                f"look swapped relative to each other -- file held in pending.")
+            return True
+    return False
+
+
+def _gen_pool_cache():
+    cache = {}
+    def gen_pool_of(row):
+        folder = row["cts_source_machine"]
+        if folder not in cache:
+            cache[folder] = _pool_of(folder, "gen")
+        return cache[folder]
+    return gen_pool_of
+
+
+# Returned by _match_dolphin5_by_event_heat when the file belongs in pending
+# (likely pool swap) and must not fall through to the time-only match.
+_HOLD = "hold"
+
+
 def _match_dolphin5_by_event_heat(meet_id, event_number, heat_number, file_time, fn, filename, xml_data):
     """
-    Try an exact (event, heat) match against an unmatched race_log row,
-    sourced only from the XML file's own content — never from
-    dolphin5_control's in-memory "last commanded" state, even though that
-    would likely be a more reliable guess. Explicit user decision: race
-    matching info must come from the file, not an educated guess — keeps
-    ingestion.py fully decoupled from dolphin5_control.py (no import either
-    direction).
+    Exact (event, heat) match from the XML file's own content -- never from
+    dolphin5_control's "last commanded" state (explicit user decision: match
+    info comes from the file; no import between the two modules).
 
-    Returns None immediately when event_number is blank — the expected,
-    normal case today, since <EventNumber> is confirmed always blank in
-    every real sample seen so far. Kept as a real, working path (not
-    stubbed) so it starts working automatically if that field is ever
-    populated, without further code changes.
+    2026-12-12: limited to races within DOLPHIN5_EVENT_MATCH_WINDOW_SECONDS
+    (so a finals file can't land on the prelims race with the same event and
+    heat hours earlier) and to the Dolphin5 PC's own pool.
     """
     if not event_number or not heat_number:
         return None
-
+    # Rows are fetched with this file's event+heat in the event window, so
+    # "held" (a likely pool swap) is reported via _HOLD, see the caller.
+    window = timedelta(seconds=config.DOLPHIN5_EVENT_MATCH_WINDOW_SECONDS)
     with get_conn() as conn:
-        row = conn.execute(
-            """SELECT id, cts_file_time FROM race_log
+        rows = conn.execute(
+            """SELECT id, cts_file_time, cts_source_machine, event_id, heat FROM race_log
                WHERE dolphin5_race_num IS NULL AND meet_id=? AND event_id=? AND heat=?
-               ORDER BY ABS(julianday(COALESCE(cts_file_time, ?)) - julianday(?)) LIMIT 1""",
-            (meet_id, event_number, heat_number, file_time.isoformat(), file_time.isoformat())
-        ).fetchone()
-
+                 AND cts_file_time BETWEEN ? AND ?
+               ORDER BY ABS(julianday(cts_file_time) - julianday(?))""",
+            (meet_id, event_number, heat_number, (file_time - window).isoformat(),
+             (file_time + window).isoformat(), file_time.isoformat())
+        ).fetchall()
+    d5_pool = _pool_of(fn.get("machine_id"), "dolphin5")
+    gen_pool_of = _gen_pool_cache()
+    row = next((r for r in rows if _same_pool_ok(d5_pool, gen_pool_of(r))), None)
     if not row:
+        if _check_cross_pool(rows, event_number, heat_number, d5_pool, gen_pool_of, filename):
+            return _HOLD
         return None
 
-    delta = (
-        abs((file_time - datetime.fromisoformat(row["cts_file_time"])).total_seconds())
-        if row["cts_file_time"] else None
-    )
+    delta = abs((file_time - datetime.fromisoformat(row["cts_file_time"])).total_seconds())
     _write_dolphin5_match(row["id"], fn.get("dolphin_race_num"), file_time.isoformat(),
                           fn.get("machine_id"), filename, delta, xml_data)
     log.info(
         f"Dolphin5 XML exact event/heat match: event={event_number} heat={heat_number} "
-        f"-> race_log id={row['id']}"
+        f"pool={d5_pool or '?'} -> race_log id={row['id']} (delta {delta:.1f}s)"
     )
     return row["id"]
 
@@ -572,7 +663,9 @@ def ingest_dolphin5_file(filepath, machine_id_hint=None):
             file_time, fn, filename, xml_data
         )
 
-    if not matched_id:
+    if matched_id == _HOLD:
+        matched_id = None
+    elif not matched_id:
         matched_id = _match_dolphin5_to_cts(
             fn["dolphin_race_num"], fn.get("machine_id"), file_time, filename, xml_data
         )
@@ -593,7 +686,7 @@ def ingest_dolphin5_file(filepath, machine_id_hint=None):
         return {"status": "pending", "message": "Saved to pending"}
 
 
-def ingest_gen_file(filepath):
+def ingest_gen_file(filepath, machine_id_hint=None):
     """
     Full Gen7 native .gen ingestion pipeline.
 
@@ -640,9 +733,11 @@ def ingest_gen_file(filepath):
         _log_ingestion(filename, "gen", None, file_time, "pending", "No active meet")
         return {"status": "pending", "message": "No active meet"}
 
-    race_id = _write_race_log_from_gen(gen_data, race_num, file_time, active["meet_id"], filename)
+    race_id = _write_race_log_from_gen(gen_data, race_num, file_time, active["meet_id"], filename,
+                                       source_machine=machine_id_hint)
     matched = _attempt_dolphin_correlation(race_id, file_time)
-    _attempt_dolphin5_correlation(race_id, file_time)
+    _attempt_dolphin5_correlation(race_id, file_time, machine_id_hint,
+                                  gen_data.get("event_id"), gen_data.get("heat"))
     status = "matched" if matched else "pending"
     _log_ingestion(filename, "gen", None, file_time, status)
     return {"status": status, "race_log_id": race_id, "dolphin_matched": matched}
@@ -1098,7 +1193,7 @@ def _estimate_gen_start_time(gen_data, file_time):
     return start_dt.strftime("%H:%M")
 
 
-def _write_race_log_from_gen(gen_data, race_num, file_time, meet_id, filename):
+def _write_race_log_from_gen(gen_data, race_num, file_time, meet_id, filename, source_machine=None):
     ft = file_time.isoformat() if file_time else None
     active_lanes_str = ",".join(str(l) for l in gen_data.get("active_lanes") or [])
     cts_start_time = _estimate_gen_start_time(gen_data, file_time)
@@ -1106,12 +1201,12 @@ def _write_race_log_from_gen(gen_data, race_num, file_time, meet_id, filename):
         cur = conn.execute(
             """INSERT INTO race_log
                (meet_id,event_id,heat,source,round,cts_race_num,cts_start_time,
-                cts_file_time,cts_filename,
+                cts_file_time,cts_filename,cts_source_machine,
                 active_lanes,missing_lanes,off_times,button_a_times,button_b_times)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (meet_id, gen_data.get("event_id"), gen_data.get("heat"), "gen", gen_data.get("round"),
              race_num, cts_start_time,
-             ft, filename,
+             ft, filename, source_machine,
              active_lanes_str,
              gen_data.get("missing_lanes_str", ""),
              json.dumps(gen_data.get("off_times") or []),
@@ -1240,37 +1335,77 @@ def _write_dolphin5_match(race_log_id, race_num, file_time_iso, machine_id, file
 
 
 def _match_dolphin5_to_cts(race_num, machine_id, file_time, filename, xml_data):
-    """Time-window match for Dolphin5 .xml into its own slot, independent of Dolphin4."""
+    """Time-window match for Dolphin5 .xml into its own slot, independent of
+    Dolphin4: the closest unmatched race in time from the same pool (any race
+    if either pool is unknown)."""
     window = timedelta(seconds=config.DOLPHIN_MATCH_WINDOW_SECONDS)
     with get_conn() as conn:
-        row = conn.execute(
-            """SELECT id, cts_file_time FROM race_log
+        rows = conn.execute(
+            """SELECT id, cts_file_time, cts_source_machine, event_id, heat FROM race_log
                WHERE dolphin5_race_num IS NULL AND cts_file_time BETWEEN ? AND ?
-               ORDER BY ABS(julianday(cts_file_time)-julianday(?)) LIMIT 1""",
+               ORDER BY ABS(julianday(cts_file_time)-julianday(?))""",
             ((file_time - window).isoformat(), (file_time + window).isoformat(), file_time.isoformat())
-        ).fetchone()
+        ).fetchall()
+    d5_pool = _pool_of(machine_id, "dolphin5")
+    gen_pool_of = _gen_pool_cache()
+    row = next((r for r in rows if _same_pool_ok(d5_pool, gen_pool_of(r))), None)
     if not row:
+        if rows:
+            log.info(f"Dolphin5 #{race_num} ({filename}): {len(rows)} race(s) in time window, "
+                     f"all in the other pool -- held in pending")
         return None
+    if d5_pool is None or gen_pool_of(row) is None:
+        log.info(f"Dolphin5 #{race_num}: pool unknown ({machine_id} / {row['cts_source_machine']}), "
+                 f"matched by time only")
     delta = abs((file_time - datetime.fromisoformat(row["cts_file_time"])).total_seconds())
     _write_dolphin5_match(row["id"], race_num, file_time.isoformat(), machine_id, filename, delta, xml_data)
     log.info(f"Dolphin5 #{race_num} matched to race_log id={row['id']} (delta {delta:.1f}s)")
     return row["id"]
 
 
-def _attempt_dolphin5_correlation(race_log_id, cts_file_time):
-    """After CTS arrives, check pending_dolphin for a waiting Dolphin5 .xml."""
+def _attempt_dolphin5_correlation(race_log_id, cts_file_time, gen_folder=None, event_id=None, heat=None):
+    """After a GEN7 race arrives, look in pending_dolphin for its Dolphin5
+    .xml: same pool only (any pool if either is unknown). Prefers a file with
+    this race's event+heat within the event window, else the closest in time
+    within the normal window."""
     if not cts_file_time:
         return False
+    ev_window = timedelta(seconds=config.DOLPHIN5_EVENT_MATCH_WINDOW_SECONDS)
     window = timedelta(seconds=config.DOLPHIN_MATCH_WINDOW_SECONDS)
     with get_conn() as conn:
-        pending = conn.execute(
+        rows = conn.execute(
             """SELECT * FROM pending_dolphin
                WHERE file_time BETWEEN ? AND ? AND dolphin_source_format = 'dolphin5_xml'
-               ORDER BY ABS(julianday(file_time)-julianday(?)) LIMIT 1""",
-            ((cts_file_time - window).isoformat(), (cts_file_time + window).isoformat(),
+               ORDER BY ABS(julianday(file_time)-julianday(?))""",
+            ((cts_file_time - ev_window).isoformat(), (cts_file_time + ev_window).isoformat(),
              cts_file_time.isoformat())
-        ).fetchone()
+        ).fetchall()
+    if not rows:
+        return False
+    gen_pool = _pool_of(gen_folder, "gen")
+
+    def labelled(p):
+        f = parse_dolphin5_xml_filename(p["filename"])
+        return (event_id and heat and str(f.get("event_number")) == str(event_id)
+                and str(f.get("heat_number")) == str(heat))
+
+    def near(p):
+        return abs((cts_file_time - datetime.fromisoformat(p["file_time"])).total_seconds()) \
+            <= window.total_seconds()
+
+    same_pool = [p for p in rows if _same_pool_ok(_pool_of(p["source_machine"], "dolphin5"), gen_pool)]
+    pending = (next((p for p in same_pool if labelled(p)), None)
+               or next((p for p in same_pool if near(p)), None))
     if not pending:
+        if gen_pool is not None:
+            for p in rows:
+                pp = _pool_of(p["source_machine"], "dolphin5")
+                if pp is not None and pp != gen_pool and labelled(p):
+                    _note_pool_mismatch(
+                        f"GEN7 Pool {gen_pool} race event {event_id} heat {heat} has its Dolphin5 file "
+                        f"{p['filename']} on Dolphin5 Pool {pp}. Companion and Dolphin5 pool settings "
+                        f"look swapped relative to each other -- file left in pending.")
+                    break
         return False
     delta = abs((cts_file_time - datetime.fromisoformat(pending["file_time"])).total_seconds())
     watch_data = json.loads(pending["raw_data"]) if pending["raw_data"] else None
@@ -1278,5 +1413,6 @@ def _attempt_dolphin5_correlation(race_log_id, cts_file_time):
                           pending["source_machine"], pending["filename"], delta, watch_data)
     with get_write_conn() as conn:
         conn.execute("DELETE FROM pending_dolphin WHERE id=?", (pending["id"],))
-    log.info(f"Retroactive match: pending Dolphin5 #{pending['dolphin_race_num']} -> race_log id={race_log_id} (delta {delta:.1f}s)")
+    log.info(f"Retroactive match: pending Dolphin5 #{pending['dolphin_race_num']} -> race_log id={race_log_id} "
+             f"(delta {delta:.1f}s{', by event/heat' if labelled(pending) else ''})")
     return True

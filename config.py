@@ -66,6 +66,15 @@ INGEST_DOLPHIN_ENABLED = False
 # Races are rarely less than 30 seconds apart, so 15s is a safe window.
 # Widen this if you see missed correlations; tighten it if you see false matches.
 DOLPHIN_MATCH_WINDOW_SECONDS = 15
+# Dolphin5 exact event+heat matches may be this far from the race's .gen time.
+# Wider than the time-only window: Dolphin5 sometimes saves a burst of races
+# minutes late (seen 2026-12-11, 109-264s), but still far tighter than the
+# hours between prelims and finals of the same event/heat.
+DOLPHIN5_EVENT_MATCH_WINDOW_SECONDS = 600
+# Pools are identified from the share folder name ip<octet>_<PC>: this prefix
+# + octet is matched against Peripherals' Companion (= GEN7 PC) and Dolphin5
+# hosts per pool.
+TIMING_NETWORK_PREFIX = "172.16.0."
 
 # How long (seconds) to keep an unmatched Dolphin entry in pending_dolphin
 # before flagging it as unresolvable. 0 = keep forever (manual review).

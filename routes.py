@@ -95,6 +95,9 @@ DASHBOARD_HTML = """
 
     /* ---- STICKY HEADER ---- */
     #sticky-top { position: sticky; top: 0; z-index: 50; }
+    #pool-mismatch-banner { display: none; background: #8b1a1a; color: #fff; padding: 6px 14px;
+                            font-size: 13px; border-bottom: 2px solid #e94560; }
+    #pool-mismatch-banner.show { display: block; }
 
     header { background: #16213e; padding: 8px 14px; display: flex; align-items: center;
              gap: 12px; border-bottom: 2px solid #0f3460; flex-wrap: wrap; }
@@ -443,6 +446,7 @@ DASHBOARD_HTML = """
 
 <!-- Sticky top: header + ETA bar + nav -->
 <div id="sticky-top">
+  <div id="pool-mismatch-banner"></div>
   <header>
     <h1>CTS TRACKER</h1>
     <span class="meet-name" id="meet-name">Loading...</span>
@@ -2920,7 +2924,24 @@ function companionSaveConfig(num) {
 // ---------------------------------------------------------------------------
 // POLL
 // ---------------------------------------------------------------------------
+function checkPoolMismatch() {
+  fetch('/api/pool_mismatch')
+    .then(r => r.json())
+    .then(data => {
+      const el = document.getElementById('pool-mismatch-banner');
+      if (data.active) {
+        el.textContent = '\u26a0 Dolphin5 files held in pending: Companion and Dolphin5 pools look swapped '
+          + 'relative to each other (Peripherals). Last at ' + data.last.slice(11) + ' \u2014 ' + data.detail;
+        el.classList.add('show');
+      } else {
+        el.classList.remove('show');
+      }
+    })
+    .catch(() => {});
+}
+
 function poll() {
+  checkPoolMismatch();
   checkPendingSchedule();
   checkSessionReportNotice();
   if (currentView === 'schedule') loadDashboard();
@@ -2968,6 +2989,7 @@ initialLoad();
 loadVersion();
 checkPendingSchedule();
 checkSessionReportNotice();
+checkPoolMismatch();
 updateScheduleToggleButtons();
 setInterval(poll, {{ poll_interval }});
 </script>
@@ -3304,6 +3326,20 @@ def api_update_race(race_id):
 def api_ingestion_log():
     limit = int(request.args.get("limit", 100))
     return jsonify(get_ingestion_log(limit))
+
+
+# A detected Companion/Dolphin5 pool mismatch (see ingestion._note_pool_mismatch)
+# stays on the dashboard banner this long after the latest one.
+POOL_MISMATCH_SHOW_SECONDS = 15 * 60
+
+
+@app.route("/api/pool_mismatch")
+def api_pool_mismatch():
+    from ingestion import pool_mismatch
+    last = pool_mismatch.get("last")
+    active = bool(last) and (datetime.now() - datetime.fromisoformat(last)).total_seconds() \
+        <= POOL_MISMATCH_SHOW_SECONDS
+    return jsonify({"active": active, **pool_mismatch})
 
 
 @app.route("/api/watch_health")
