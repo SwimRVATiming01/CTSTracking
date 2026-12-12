@@ -31,7 +31,7 @@ a = Analysis(
     binaries=[],
     # Fallback AHK scripts, unpacked at runtime to <_MEIPASS>\ahk (see launcher.py).
     datas=[('ahk/GEN7_v*.ahk', 'ahk'), ('ahk/Dolphin5_v*.ahk', 'ahk')],
-    hiddenimports=[],
+    hiddenimports=['pystray._win32'],
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
@@ -54,7 +54,7 @@ exe = EXE(
     upx=True,
     upx_exclude=[],
     runtime_tmpdir=None,
-    console=True,
+    console=False,   # tray app (2.3.1+); logs go to client.log
     disable_windowed_traceback=False,
     argv_emulation=False,
     target_arch=None,

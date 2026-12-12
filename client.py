@@ -48,6 +48,15 @@ try:
 except ImportError:
     _PSUTIL = False
 
+# Tray icon (2.3.1+). Without pystray (e.g. a dev run) the window works as
+# before: closing it asks to stop the client.
+try:
+    import pystray
+    from PIL import Image, ImageDraw
+    _TRAY = True
+except ImportError:
+    _TRAY = False
+
 # ===========================================================================
 # CONFIGURATION
 # ===========================================================================
@@ -127,7 +136,9 @@ logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s [%(levelname)s] %(message)s",
     handlers=[
-        logging.StreamHandler(),
+        # The packaged .exe has no console (2.3.1+, tray app): sys.stderr is
+        # None there, so screen logging only exists for `python client.py`.
+        *([logging.StreamHandler()] if sys.stderr else []),
         # Capped so the copy mirrored to the share stays small.
         logging.handlers.RotatingFileHandler(LOG_PATH, maxBytes=1_000_000, backupCount=3),
     ],
@@ -207,7 +218,8 @@ def dolphin5_running():
             pass
     try:
         out = subprocess.run(["tasklist", "/FI", f"IMAGENAME eq {DOLPHIN5_PROCESS_NAME}", "/NH"],
-                             capture_output=True, text=True, timeout=5).stdout
+                             capture_output=True, text=True, timeout=5,
+                             creationflags=subprocess.CREATE_NO_WINDOW).stdout
         return DOLPHIN5_PROCESS_NAME in out.lower()
     except Exception:
         return False
@@ -604,6 +616,15 @@ def ask_machine_type(root):
     return choice["value"]
 
 
+def _tray_image():
+    """64x64 tray icon: white "C" on a blue circle."""
+    img = Image.new("RGBA", (64, 64), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    d.ellipse((2, 2, 62, 62), fill=(0, 90, 180, 255))
+    d.arc((16, 16, 48, 48), 40, 320, fill=(255, 255, 255, 255), width=8)
+    return img
+
+
 def run_window(observer):
     root = tk.Tk()
     root.withdraw()
@@ -669,15 +690,50 @@ def run_window(observer):
     if kind:
         threading.Thread(target=startup, daemon=True).start()
 
-    def on_close():
+    tray = None
+
+    def show_window():
+        root.deiconify()
+        root.lift()
+        root.focus_force()
+
+    def stop_client():
+        show_window()   # so the question isn't hidden behind other windows
         if messagebox.askyesno("CTS Client",
                                "Stop CTS Client?\n\nRace files will no longer be relayed from this PC.",
                                icon="warning", parent=root):
-            log.info("Shutting down (window closed).")
+            log.info("Shutting down.")
+            if tray:
+                tray.stop()
             observer.stop()
             root.destroy()
 
-    root.protocol("WM_DELETE_WINDOW", on_close)
+    if _TRAY:
+        # Closing the window hides it to the tray; Exit is on the tray menu.
+        # pystray runs its own thread, so every menu action hops to Tk's.
+        def on_tk(fn):
+            return lambda icon=None, item=None: root.after(0, fn)
+
+        def tray_update():
+            show_window()
+            if str(button["state"]) == "normal":
+                check_updates()
+
+        tray = pystray.Icon(
+            "CTS_Client", _tray_image(),
+            f"CTS Client {CLIENT_VERSION} - {MACHINE_ID}",
+            menu=pystray.Menu(
+                pystray.MenuItem("Show status", on_tk(show_window), default=True),
+                pystray.MenuItem("Check for updates", on_tk(tray_update)),
+                pystray.Menu.SEPARATOR,
+                pystray.MenuItem("Exit CTS Client", on_tk(stop_client)),
+            ))
+        tray.run_detached()
+        root.protocol("WM_DELETE_WINDOW", root.withdraw)
+        tk.Label(frame, text="Closing this window keeps CTS Client running in the tray.",
+                 fg="#555555", font=("Segoe UI", 9)).pack(anchor="w", pady=(10, 0))
+    else:
+        root.protocol("WM_DELETE_WINDOW", stop_client)
     root.deiconify()
     root.mainloop()
 

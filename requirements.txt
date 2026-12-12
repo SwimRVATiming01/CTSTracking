@@ -5,3 +5,5 @@ obsws-python==1.8.0
 
 # Only needed if also running client.py on a timing machine (not the server)
 psutil==7.2.2
+pystray==0.19.5
+Pillow==13.0.0
