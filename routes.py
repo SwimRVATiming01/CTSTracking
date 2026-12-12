@@ -803,6 +803,13 @@ DASHBOARD_HTML = """
 
   </div>
 
+  <div class="peripherals-group-title">POOLS</div>
+  <div style="font-size:11px;color:#888;max-width:700px;">
+    Swaps Pool 1 and Pool 2 for Companion (the GEN7 PCs) and Dolphin5 together, e.g. between
+    prelims and finals. The separate buttons below swap only one, to fix a mismatch.
+  </div>
+  <div class="obs-row"><button class="obs-btn" onclick="poolSwapBoth()">&#8644; Swap both pools</button></div>
+
   <div class="peripherals-group-title">BITFOCUS COMPANION</div>
   <div style="font-size:11px;color:#888;max-width:700px;">
     Requests are matched to a Companion by the IP they come from. The streaming PC's Companion
@@ -1062,6 +1069,10 @@ function sessionNum(session) {
 
 function compareRows(a, b) {
   if (sessionGroupingOn) {
+    // Session groups by start time first, so an appended finals session with
+    // no number doesn't sort above the prelims; then by session number.
+    const sa = a.session_start || '99:99', sb = b.session_start || '99:99';
+    if (sa !== sb) return sa < sb ? -1 : 1;
     const diff = sessionNum(a.session) - sessionNum(b.session);
     if (diff !== 0) return diff;
   }
@@ -2947,6 +2958,22 @@ function loadCompanionStatus() {
   if (el) el.addEventListener('input', function() { el.dataset.edited = '1'; });
 });
 
+function poolSwapBoth() {
+  if (!confirm('Swap Pool 1 and Pool 2 for BOTH Companion (GEN7) and Dolphin5?')) return;
+  fetch('/api/pools/swap', { method: 'POST' })
+    .then(r => r.json())
+    .then(d => {
+      if (!d.ok) { alert('Swap failed: ' + d.error); return; }
+      ['companion', 'dolphin5'].forEach(kind => [1, 2].forEach(n => ['host', 'port'].forEach(f => {
+        const el = document.getElementById(kind + '-' + n + '-' + f);
+        if (el) el.dataset.edited = '';
+      })));
+      loadDolphin5Status();
+      setTimeout(loadCompanionStatus, 500);
+    })
+    .catch(e => alert('Swap request failed: ' + e));
+}
+
 function poolSwap(kind) {
   const name = kind === 'dolphin5' ? 'Dolphin5' : 'Companion';
   if (!confirm('Swap ' + name + ' Pool 1 and Pool 2 hosts?')) return;
@@ -3513,6 +3540,28 @@ def api_companion_peers_config():
             port = data[key].get("port")
             port = int(port) if port not in (None, "") else None
             companion_peers.update_config(i, host=host, port=port)
+    return jsonify({"ok": True})
+
+
+@app.route("/api/pools/swap", methods=["POST"])
+def api_pools_swap():
+    """Swap Pool 1 and Pool 2 for Companion (= the GEN7 PCs) and Dolphin5
+    together, so the two never disagree (a half swap holds every Dolphin5
+    file in pending -- see the pool mismatch banner). Both are checked
+    before either changes."""
+    c1, c2 = companion_peers.get_config("pool1"), companion_peers.get_config("pool2")
+    d1, d2 = dolphin5_control.get_effective_config(1), dolphin5_control.get_effective_config(2)
+    missing = [name for name, a, b in (("Companion", c1, c2), ("Dolphin5", d1, d2))
+               if not a.get("host") or not b.get("host")]
+    if missing:
+        return jsonify({"ok": False,
+                        "error": " and ".join(missing) + " need a host saved for both pools before swapping"})
+    companion_peers.update_config(1, host=c2["host"], port=c2.get("port"))
+    companion_peers.update_config(2, host=c1["host"], port=c1.get("port"))
+    dolphin5_control.update_config(1, host=d2["host"], port=d2.get("port"))
+    dolphin5_control.update_config(2, host=d1["host"], port=d1.get("port"))
+    log.info("Both pools swapped: Companion pool1=%s pool2=%s, Dolphin5 pool1=%s pool2=%s",
+             c2["host"], c1["host"], d2["host"], d1["host"])
     return jsonify({"ok": True})
 
 

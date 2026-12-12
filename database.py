@@ -683,6 +683,19 @@ def get_hidden_heats(meet_id):
 POOL2_THRESHOLD = 2000
 
 
+# Session groups (rows sharing the leading session number, e.g. 8A and 8B run
+# side by side in the two pools) are ordered by when the group starts, so an
+# appended finals program whose session has no number ("Meet Program -
+# Saturday Finals", CAST -> 0) sorts after the day's prelims instead of on
+# top. Inside a group the order is unchanged (heat_order). Without times
+# ('99:99'), or with every row on the same placeholder, this is a no-op.
+_SESSION_START_SQL = """(SELECT COALESCE(MIN(COALESCE(s2.override_start, s2.session_report_start,
+                                                     s2.projected_start)), '99:99')
+         FROM schedule s2
+         WHERE s2.meet_id = s.meet_id
+           AND CAST(s2.session AS INTEGER) = CAST(s.session AS INTEGER))"""
+
+
 def get_race_dashboard(meet_id, session=None, db_path=None, include_hidden=False):
     """
     - Hidden heats (schedule.hidden=1, e.g. combined into another heat) are
@@ -703,6 +716,7 @@ def get_race_dashboard(meet_id, session=None, db_path=None, include_hidden=False
     query = """
         SELECT
             s.id AS schedule_id,
+            """ + _SESSION_START_SQL + """ AS session_start,
             s.event_id,
             s.event_name,
             s.heat,
@@ -793,7 +807,7 @@ def get_race_dashboard(meet_id, session=None, db_path=None, include_hidden=False
     # session data has been backfilled yet — every row still carries the constant
     # "Meet Program" placeholder, which CAST(...AS INTEGER) reduces to 0 for all
     # rows alike, collapsing this back to a plain heat_order sort.
-    query += " ORDER BY CAST(s.session AS INTEGER) ASC, s.heat_order ASC"
+    query += " ORDER BY " + _SESSION_START_SQL + " ASC, CAST(s.session AS INTEGER) ASC, s.heat_order ASC"
 
     if db_path:
         conn = sqlite3.connect(db_path, detect_types=sqlite3.PARSE_DECLTYPES)
@@ -1068,7 +1082,7 @@ def get_harvested_times(meet_id, session=None):
     if session:
         query += " AND s.session=?"
         params.append(session)
-    query += " ORDER BY CAST(s.session AS INTEGER) ASC, s.heat_order ASC"
+    query += " ORDER BY " + _SESSION_START_SQL + " ASC, CAST(s.session AS INTEGER) ASC, s.heat_order ASC"
 
     with get_conn() as conn:
         sched_rows = [dict(r) for r in conn.execute(query, params).fetchall()]
@@ -1861,7 +1875,10 @@ def _resort_by_effective_start(rows):
         t = _hhmm_to_min(r.get("effective_start")) if r.get("effective_start") else None
         if t is None:
             t = _hhmm_to_min(r.get("projected_start"))
-        return (sess, t if t is not None else 99999, r.get("heat_order") or 0)
+        # Group start time first (see _SESSION_START_SQL): an appended finals
+        # session without a number must not jump above the day's prelims.
+        return (r.get("session_start") or "99:99", sess, t if t is not None else 99999,
+                r.get("heat_order") or 0)
     rows.sort(key=key)
     for i, r in enumerate(rows, 1):
         r["heat_order"] = i
