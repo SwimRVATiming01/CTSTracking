@@ -803,19 +803,22 @@ DASHBOARD_HTML = """
 
   </div>
 
-  <div class="peripherals-group-title">POOLS</div>
+  <div class="peripherals-group-title">POOL SWAP</div>
   <div style="font-size:11px;color:#888;max-width:700px;">
-    Swaps Pool 1 and Pool 2 for Companion (the GEN7 PCs) and Dolphin5 together, e.g. between
-    prelims and finals. The separate buttons below swap only one, to fix a mismatch.
+    Swap both moves Pool 1 and Pool 2 for Companion (the GEN7 PCs) and Dolphin5 together, e.g. between
+    prelims and finals. Swap only one to fix a mismatch (red banner on the dashboard).
   </div>
-  <div class="obs-row"><button class="obs-btn" onclick="poolSwapBoth()">&#8644; Swap both pools</button></div>
+  <div class="obs-row">
+    <button class="obs-btn" onclick="poolSwapBoth()">&#8644; Swap both</button>
+    <button class="obs-btn" onclick="poolSwap('companion')">&#8644; Swap Companion</button>
+    <button class="obs-btn" onclick="poolSwap('dolphin5')">&#8644; Swap Dolphin5</button>
+  </div>
 
   <div class="peripherals-group-title">BITFOCUS COMPANION</div>
   <div style="font-size:11px;color:#888;max-width:700px;">
     Requests are matched to a Companion by the IP they come from. The streaming PC's Companion
     is fixed in config.py; set each pool's here when it moves to another computer.
   </div>
-  <div class="obs-row"><button class="obs-btn" onclick="poolSwap('companion')">&#8644; Swap pools</button></div>
   <div class="obs-panels">
     <div class="obs-panel">
       <div class="obs-panel-title">Companion &mdash; Pool 1</div>
@@ -898,7 +901,6 @@ DASHBOARD_HTML = """
   </div>
   <div id="ahk-poll-unmatched" style="font-size:11px;color:#ffb74d;max-width:700px;margin-bottom:12px;"></div>
 
-  <div class="obs-row"><button class="obs-btn" onclick="poolSwap('dolphin5')">&#8644; Swap pools</button></div>
   <div class="obs-panels">
 
       <!-- Pool 1 panel -->
