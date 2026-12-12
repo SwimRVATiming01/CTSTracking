@@ -1074,7 +1074,14 @@ def approve_schedule(scrub_races=True, append=False):
         if not active:
             return {"status": "error", "message": "No active meet to append to"}
         _backup_raw_file(filepath, "schedule")
+        with get_conn() as conn:
+            before = conn.execute("SELECT COALESCE(MAX(id), 0) FROM schedule").fetchone()[0]
         result = import_schedule(filepath, active["meet_id"], append=True)
+        # So the dashboard can scroll to and highlight what was just added.
+        with get_conn() as conn:
+            result["new_schedule_ids"] = [r[0] for r in conn.execute(
+                "SELECT id FROM schedule WHERE meet_id=? AND id>? ORDER BY heat_order",
+                (active["meet_id"], before))]
         with _pending_schedule_lock:
             _pending_schedule.clear()
         apply_pending_session_map(active["meet_id"], active["meet_name"])

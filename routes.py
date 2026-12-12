@@ -261,6 +261,10 @@ DASHBOARD_HTML = """
                  font-family:monospace; font-size:12px; font-weight:bold;
                  margin-top:10px; margin-right:6px; }
     .btn-scrub   { background:#e94560; color:white; }
+    .modal-race-warning { display:none; background:#5a1a1a; border:1px solid #e94560; color:#ffd7d7;
+                          padding:8px 10px; border-radius:4px; margin:10px 0; font-size:13px; }
+    .modal-race-warning.show { display:block; }
+    tr.new-row td { background:#2e4a1f !important; transition: background 1s; }
     .btn-keep    { background:#0f3460; color:#a0c4ff; }
     .btn-dismiss { background:#2a2a2a; color:#888; }
     .btn-add     { background:#1a3a1a; color:#6bff6b; }
@@ -366,6 +370,7 @@ DASHBOARD_HTML = """
       <div><b>File:</b> <span id="modal-filename">&#8212;</span></div>
       <div><b>File age:</b> <span id="modal-file-age">&#8212;</span></div>
     </div>
+    <div id="modal-race-warning" class="modal-race-warning"></div>
     <p>How would you like to proceed?</p>
     <button class="modal-btn btn-scrub"   onclick="approveSchedule('scrub')">Scrub Race Data &amp; Import</button>
     <button class="modal-btn btn-keep"    onclick="approveSchedule('keep')">Keep Race Data &amp; Import</button>
@@ -1245,6 +1250,16 @@ function checkPendingSchedule() {
         document.getElementById('modal-meet-name').textContent = data.meet_name || '\u2014';
         document.getElementById('modal-meet-date').textContent = data.meet_date || '\u2014';
         document.getElementById('modal-filename').textContent  = data.filename  || '\u2014';
+        pendingRaceCount = data.race_count || 0;
+        const warn = document.getElementById('modal-race-warning');
+        if (pendingRaceCount > 0) {
+          warn.innerHTML = '<b>\u26a0 The current meet has ' + pendingRaceCount + ' race result(s).</b><br>'
+            + '<b>Scrub</b> erases all of them. <b>Keep</b> keeps them but replaces the whole schedule with this file.<br>'
+            + 'To add a finals program to the prelims already loaded, use <b>Append to Schedule</b>.';
+          warn.classList.add('show');
+        } else {
+          warn.classList.remove('show');
+        }
         clearInterval(scheduleAgeTimer);
         scheduleAgeTimer = startAgeTicker(data.file_mtime, 'modal-file-age');
         document.getElementById('modal-overlay').classList.add('show');
@@ -1256,7 +1271,39 @@ function checkPendingSchedule() {
     });
 }
 
+let pendingRaceCount = 0;
+
+// Rows an append just added: highlighted until newRowsUntil (survives the
+// dashboard re-rendering every poll) and scrolled to once.
+let newRowIds = new Set();
+let newRowsUntil = 0;
+
+function isNewRow(row) {
+  return Date.now() < newRowsUntil && newRowIds.has(row.schedule_id);
+}
+
+function showNewRows(ids) {
+  if (!ids || !ids.length) return;
+  newRowIds = new Set(ids);
+  newRowsUntil = Date.now() + 10000;
+  followPausedUntil = Date.now() + 30000;   // keep auto-scroll from jumping away
+  loadDashboard().then(() => {
+    const first = (lastDashboardData.rows || []).find(r => newRowIds.has(r.schedule_id));
+    const view = document.getElementById('schedule-view');
+    if (!first || !view) return;
+    const tr = view.querySelector('tr[data-key="' + CSS.escape(rowKey(first)) + '"]');
+    if (tr) tr.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'smooth' });
+  });
+  setTimeout(() => loadDashboard(), 10500);  // clear the highlight
+}
+
 function approveSchedule(mode) {
+  if (mode === 'scrub' && pendingRaceCount > 0 &&
+      !confirm('Scrub will ERASE ' + pendingRaceCount + ' race result(s) from the current meet.\\n\\n'
+               + 'To add finals to the prelims already loaded, cancel and use Append to Schedule.\\n\\n'
+               + 'Erase them and import?')) {
+    return;
+  }
   const body = mode === 'append' ? {append: true}
              : mode === 'keep'   ? {scrub_races: false}
              :                     {scrub_races: true};
@@ -1264,10 +1311,14 @@ function approveSchedule(mode) {
     method: 'POST',
     headers: {'Content-Type': 'application/json'},
     body: JSON.stringify(body)
-  }).then(() => {
+  }).then(r => r.json()).then(result => {
     clearInterval(scheduleAgeTimer);
     document.getElementById('modal-overlay').classList.remove('show');
-    loadDashboard();
+    if (mode === 'append' && result && result.new_schedule_ids && result.new_schedule_ids.length) {
+      showNewRows(result.new_schedule_ids);
+    } else {
+      loadDashboard();
+    }
   });
 }
 
@@ -1683,6 +1734,7 @@ function renderRow(row) {
   else if (row.is_current_p2)            cls = 'current-p2';
   else if (String(row.heat) === '1')     cls = 'heat-one';
   else if (!hasRace)                     cls = 'unmatched';
+  if (isNewRow(row)) cls += ' new-row';
 
   // Event — hide duplicate
   const showEv = row.event_id !== lastEventId;
@@ -3391,7 +3443,17 @@ def api_full_log():
 
 @app.route("/api/schedule/pending")
 def api_pending_schedule():
-    return jsonify(get_pending_schedule() or {})
+    pending = get_pending_schedule() or {}
+    if pending:
+        # The pop-up warns before a Scrub import erases these.
+        active = get_active_meet()
+        pending["race_count"] = 0
+        if active:
+            from database import get_conn
+            with get_conn() as conn:
+                pending["race_count"] = conn.execute(
+                    "SELECT COUNT(*) FROM race_log WHERE meet_id=?", (active["meet_id"],)).fetchone()[0]
+    return jsonify(pending)
 
 
 @app.route("/api/schedule/approve", methods=["POST"])
