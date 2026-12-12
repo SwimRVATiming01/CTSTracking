@@ -5,7 +5,8 @@ a = Analysis(
     ['client.py'],
     pathex=[],
     binaries=[],
-    datas=[],
+    # Fallback AHK scripts, unpacked at runtime to <_MEIPASS>\ahk (see launcher.py).
+    datas=[('ahk/GEN7_v*.ahk', 'ahk'), ('ahk/Dolphin5_v*.ahk', 'ahk')],
     hiddenimports=[],
     hookspath=[],
     hooksconfig={},

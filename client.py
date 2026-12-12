@@ -34,6 +34,10 @@ import urllib.request
 import urllib.error
 import json
 from datetime import datetime
+import tkinter as tk
+from tkinter import messagebox
+
+import launcher
 
 from watchdog.events import FileSystemEventHandler
 from watchdog.observers import Observer
@@ -50,7 +54,7 @@ except ImportError:
 
 # Bump on every rebuild of dist/CTS_Client.exe. CTSTracking reads this line
 # from its own copy of client.py and flags machines reporting anything else.
-CLIENT_VERSION = "2.2.0"
+CLIENT_VERSION = "2.3.0"
 
 # Where the .exe must be deployed on every machine. Running it from Google
 # Drive (or anything synced) breaks updates -- the running .exe is locked --
@@ -582,6 +586,112 @@ def _watch_folder_when_present(observer, handler, path, label):
 
 
 # ===========================================================================
+# WINDOW: machine type prompt, startup, Check for updates
+# ===========================================================================
+
+PROGRAM_LABELS = {"gen7": "GEN7", "meetmanager": "Meet Manager", "dolphin5": "Dolphin5", "vicreo": "Vicreo"}
+
+
+def ask_machine_type(root):
+    """Modal prompt: GEN7 or Dolphin5. Returns the choice, or None if closed."""
+    choice = {"value": None}
+    dlg = tk.Toplevel(root)
+    dlg.title("CTS Client")
+    dlg.attributes("-topmost", True)
+    dlg.resizable(False, False)
+    tk.Label(dlg, text="Which timing PC is this?", font=("Segoe UI", 13), padx=20, pady=12).pack()
+    row = tk.Frame(dlg, padx=20, pady=12)
+    row.pack()
+    for kind in launcher.TYPES:
+        tk.Button(row, text=kind, width=12, font=("Segoe UI", 12),
+                  command=lambda k=kind: (choice.update(value=k), dlg.destroy())).pack(side="left", padx=8)
+    dlg.update_idletasks()
+    x = (dlg.winfo_screenwidth() - dlg.winfo_width()) // 2
+    y = (dlg.winfo_screenheight() - dlg.winfo_height()) // 3
+    dlg.geometry(f"+{x}+{y}")
+    dlg.grab_set()
+    dlg.focus_force()
+    root.wait_window(dlg)
+    return choice["value"]
+
+
+def run_window(observer):
+    root = tk.Tk()
+    root.withdraw()
+
+    kind = launcher.detect_type() or ask_machine_type(root)
+    if kind:
+        log.info(f"Machine type: {kind}")
+    else:
+        log.info("Machine type prompt closed -- no programs or scripts started")
+
+    root.title(f"CTS Client {CLIENT_VERSION}")
+    root.resizable(False, False)
+    frame = tk.Frame(root, padx=22, pady=16)
+    frame.pack()
+    tk.Label(frame, text=f"{MACHINE_ID} — {kind or 'type not set'}",
+             font=("Segoe UI", 15, "bold")).pack(anchor="w")
+    programs_var = tk.StringVar(value="Programs: starting..." if kind else "Programs: not started")
+    script_var = tk.StringVar(value="AHK: checking..." if kind else "AHK: not started")
+    tk.Label(frame, textvariable=programs_var, font=("Segoe UI", 12), justify="left").pack(anchor="w", pady=(6, 0))
+    tk.Label(frame, textvariable=script_var, font=("Segoe UI", 12)).pack(anchor="w")
+    if launcher.DRY_RUN:
+        tk.Label(frame, text="DEV RUN: nothing is launched (set CTS_LAUNCH=1)",
+                 fg="#B00020", font=("Segoe UI", 9)).pack(anchor="w")
+    button = tk.Button(frame, text="Check for updates", state="disabled", font=("Segoe UI", 11), padx=10, pady=3)
+    button.pack(anchor="w", pady=(12, 0))
+
+    def set_from_thread(var, text):
+        root.after(0, var.set, text)
+
+    def startup():
+        try:
+            paths = launcher.load_program_paths(INSTALL_DIR)
+            # Script first, then programs, then start it (as planned); the sync
+            # is what can take a few seconds if the share is slow.
+            script = launcher.sync_script(kind, INSTALL_DIR)
+            results = launcher.launch_programs(kind, paths)
+            set_from_thread(programs_var, "Programs: " + ", ".join(
+                f"{PROGRAM_LABELS[k]} {s}" for k, s in results))
+            status = launcher.start_script(kind, script) if script else "No AHK script found"
+            set_from_thread(script_var, "AHK: " + status)
+        except Exception as e:
+            log.exception("Startup failed")
+            set_from_thread(script_var, f"Startup error: {e}")
+        root.after(0, lambda: button.config(state="normal"))
+
+    def check_updates():
+        button.config(state="disabled")
+        script_var.set("AHK: checking...")
+
+        def work():
+            try:
+                status = launcher.update_scripts(kind, INSTALL_DIR)
+            except Exception as e:
+                log.exception("Check for updates failed")
+                status = f"update error: {e}"
+            set_from_thread(script_var, "AHK: " + status)
+            root.after(0, lambda: button.config(state="normal"))
+        threading.Thread(target=work, daemon=True).start()
+
+    button.config(command=check_updates)
+    if kind:
+        threading.Thread(target=startup, daemon=True).start()
+
+    def on_close():
+        if messagebox.askyesno("CTS Client",
+                               "Stop CTS Client?\n\nRace files will no longer be relayed from this PC.",
+                               icon="warning", parent=root):
+            log.info("Shutting down (window closed).")
+            observer.stop()
+            root.destroy()
+
+    root.protocol("WM_DELETE_WINDOW", on_close)
+    root.deiconify()
+    root.mainloop()
+
+
+# ===========================================================================
 # MAIN
 # ===========================================================================
 
@@ -647,13 +757,9 @@ if __name__ == "__main__":
 
     _watch_folder_when_present(observer, handler, DOLPHIN_WATCH_FOLDER, "Dolphin")
 
-    log.info("Watching for files... (Ctrl+C to stop)")
+    log.info("Watching for files...")
 
-    try:
-        while True:
-            time.sleep(1)
-    except KeyboardInterrupt:
-        log.info("Shutting down.")
-        observer.stop()
-
-    observer.join()
+    # Machine type, programs and AHK script (launcher.py), with a small window
+    # showing the result and a "Check for updates" button. Closing the window
+    # (after confirming) stops the client.
+    run_window(observer)
