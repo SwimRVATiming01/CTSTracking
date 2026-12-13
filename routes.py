@@ -117,6 +117,25 @@ DASHBOARD_HTML = """
     .pool-block .pool-row { font-size: 10px; color: #888; white-space: nowrap; }
     .pool-block .pool-row span { color: #e0e0e0; }
 
+    /* LOGS PAGE */
+    .logs-tabs { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+    .logs-tab { border: 1px solid #0f3460; background: #16213e; color: #a0c4ff; padding: 4px 10px;
+                border-radius: 4px; cursor: pointer; font-family: monospace; font-size: 11px; }
+    .logs-tab.active { background: #0f3460; color: #fff; border-color: #a0c4ff; }
+    .logs-tab.stale { color: #666; border-style: dashed; }
+    .logs-tab .age { color: #888; margin-left: 6px; }
+    .logs-controls { display: flex; flex-wrap: wrap; gap: 12px; align-items: center;
+                     font-size: 11px; color: #aaa; margin-bottom: 4px; }
+    .logs-controls input[type=text] { background: #111; color: #ddd; border: 1px solid #333;
+                     padding: 3px 6px; font-family: monospace; font-size: 11px; width: 180px; }
+    .logs-controls select { background: #111; color: #ddd; border: 1px solid #333; font-size: 11px; }
+    .logs-status { color: #888; }
+    .logs-note { color: #555; font-size: 11px; margin-bottom: 6px; }
+    .logs-body { background: #0b0b14; border: 1px solid #222; padding: 8px; margin: 0;
+                 height: calc(100vh - 230px); overflow: auto; font-size: 11px; line-height: 1.35;
+                 white-space: pre-wrap; word-break: break-all; color: #bbb; }
+    .logs-body .ln-warn { color: #ffb347; }
+    .logs-body .ln-err { color: #ff6b6b; font-weight: bold; }
     /* NAV */
     nav { background: #16213e; padding: 5px 14px; display: flex; gap: 6px;
           border-bottom: 1px solid #0f3460; align-items: center; }
@@ -481,6 +500,7 @@ DASHBOARD_HTML = """
     <button class="view-btn" id="btn-harvested" onclick="setView('harvested')">Harvested Times</button>
     <button class="view-btn" id="btn-checklist" onclick="setView('checklist')">Checklist</button>
     <button class="view-btn" id="btn-peripherals" onclick="setView('peripherals')">Peripherals</button>
+    <button class="view-btn" id="btn-logs" onclick="setView('logs')">Logs</button>
     <button class="view-btn" id="btn-settings" onclick="setView('settings')">Settings</button>
     <button class="view-btn" id="btn-restart"  onclick="restartServer()">Restart Server</button>
   </nav>
@@ -1033,6 +1053,27 @@ DASHBOARD_HTML = """
   </div>
 </div>
 
+<!-- Logs View (server + timing PC client logs) -->
+<div class="container" id="logs-view" style="display:none">
+  <div style="padding:10px 14px;">
+    <div id="logs-tabs" class="logs-tabs"></div>
+    <div class="logs-controls">
+      <label><input type="checkbox" id="logs-problems" onchange="renderLogLines()"> Warnings/errors only</label>
+      <input type="text" id="logs-filter" placeholder="Filter text..." oninput="renderLogLines()">
+      <label>Lines
+        <select id="logs-lines" onchange="loadLogTail()">
+          <option>200</option><option selected>500</option><option>1000</option><option>2000</option>
+        </select></label>
+      <label><input type="checkbox" id="logs-auto" checked onchange="scheduleLogsRefresh()"> Auto-refresh (30s)</label>
+      <label><input type="checkbox" id="logs-show-old" onchange="loadLogs()"> Show old (&gt;7 days)</label>
+      <button class="reorder-save" onclick="loadLogs()">Refresh</button>
+      <span id="logs-status" class="logs-status"></span>
+    </div>
+    <div class="logs-note">PC logs are copied to the share by CTS_Client every 5 minutes, so they can be up to 5 minutes behind.</div>
+    <pre id="logs-body" class="logs-body"></pre>
+  </div>
+</div>
+
 <!-- Full Log View -->
 <div class="container" id="log-view" style="display:none">
   <table>
@@ -1219,6 +1260,9 @@ function setView(v) {
   document.getElementById('btn-peripherals').classList.toggle('active', v === 'peripherals');
   document.getElementById('btn-checklist').classList.toggle('active', v === 'checklist');
   document.getElementById('btn-settings').classList.toggle('active', v === 'settings');
+  document.getElementById('logs-view').style.display = v === 'logs' ? '' : 'none';
+  document.getElementById('btn-logs').classList.toggle('active', v === 'logs');
+  if (v === 'logs') loadLogs(); else stopLogsRefresh();
   if (v === 'log')     loadFullLog();
   if (v === 'reorder') loadReorderView();
   if (v === 'history') loadSnapshots();
@@ -1228,6 +1272,96 @@ function setView(v) {
   if (v === 'checklist') loadChecklist();
   if (v === 'settings') updateScheduleToggleButtons();
 }
+// ---------------------------------------------------------------------------
+// LOGS PAGE
+// ---------------------------------------------------------------------------
+let logsSource = null, logsLines = [], logsTimer = null;
+const LOGS_STALE_SEC = 30 * 60, LOGS_OLD_SEC = 7 * 86400;
+
+function logsAgeText(sec) {
+  if (sec < 60) return Math.floor(sec) + 's';
+  if (sec < 3600) return Math.floor(sec / 60) + 'm';
+  if (sec < 86400) return Math.floor(sec / 3600) + 'h';
+  return Math.floor(sec / 86400) + 'd';
+}
+
+function logsEsc(s) {
+  return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+async function loadLogs() {
+  try {
+    const r = await fetch('/api/logs/sources');
+    const data = await r.json();
+    const showOld = document.getElementById('logs-show-old').checked;
+    const srcs = (data.sources || []).filter(s => showOld || s.id === 'server' || s.age_sec < LOGS_OLD_SEC);
+    if (!srcs.some(s => s.id === logsSource)) logsSource = srcs.length ? srcs[0].id : null;
+    document.getElementById('logs-tabs').innerHTML = srcs.map(s => {
+      const cls = 'logs-tab' + (s.id === logsSource ? ' active' : '') + (s.age_sec > LOGS_STALE_SEC ? ' stale' : '');
+      return '<button class="' + cls + '" onclick="selectLogSource(\\'' + s.id + '\\')">' + logsEsc(s.label) +
+             '<span class="age">' + logsAgeText(s.age_sec) + ' ago</span></button>';
+    }).join('');
+    await loadLogTail();
+  } catch (e) {
+    document.getElementById('logs-status').textContent = 'Could not load log list: ' + e;
+  }
+  scheduleLogsRefresh();
+}
+
+function selectLogSource(id) {
+  logsSource = id;
+  document.getElementById('logs-body').dataset.loaded = '';
+  document.querySelectorAll('#logs-tabs .logs-tab').forEach(b =>
+    b.classList.toggle('active', b.getAttribute('onclick').indexOf("'" + id + "'") >= 0));
+  loadLogTail();
+}
+
+async function loadLogTail() {
+  const status = document.getElementById('logs-status');
+  if (!logsSource) { logsLines = []; renderLogLines(); status.textContent = 'No logs found'; return; }
+  const n = document.getElementById('logs-lines').value;
+  try {
+    const r = await fetch('/api/logs/tail?source=' + encodeURIComponent(logsSource) + '&lines=' + n);
+    const data = await r.json();
+    if (data.error) { status.textContent = data.error; return; }
+    logsLines = data.lines || [];
+    status.textContent = data.label + ' — file updated ' + logsAgeText(data.age_sec) +
+                         ' ago, checked ' + new Date().toLocaleTimeString();
+    renderLogLines();
+  } catch (e) {
+    status.textContent = 'Could not load log: ' + e;
+  }
+}
+
+function renderLogLines() {
+  const body = document.getElementById('logs-body');
+  const atBottom = body.scrollTop + body.clientHeight >= body.scrollHeight - 30;
+  const problemsOnly = document.getElementById('logs-problems').checked;
+  const filt = document.getElementById('logs-filter').value.toLowerCase();
+  const out = [];
+  for (const line of logsLines) {
+    const isErr = /ERROR|CRITICAL|Traceback|Exception/.test(line);
+    const isWarn = !isErr && /WARNING|WARN\\b/.test(line);
+    if (problemsOnly && !isErr && !isWarn) continue;
+    if (filt && line.toLowerCase().indexOf(filt) < 0) continue;
+    const cls = isErr ? 'ln-err' : (isWarn ? 'ln-warn' : '');
+    out.push(cls ? '<span class="' + cls + '">' + logsEsc(line) + '</span>' : logsEsc(line));
+  }
+  body.innerHTML = out.length ? out.join('<br>') : '<span style="color:#555">(no matching lines)</span>';
+  if (atBottom || !body.dataset.loaded) body.scrollTop = body.scrollHeight;
+  body.dataset.loaded = '1';
+}
+
+function scheduleLogsRefresh() {
+  stopLogsRefresh();
+  if (currentView === 'logs' && document.getElementById('logs-auto').checked)
+    logsTimer = setTimeout(loadLogs, 30000);
+}
+
+function stopLogsRefresh() {
+  if (logsTimer) { clearTimeout(logsTimer); logsTimer = null; }
+}
+
 setView('schedule');  // set initial active state
 
 // ---------------------------------------------------------------------------
@@ -3464,6 +3598,87 @@ def api_full_log():
     if not meet:
         return jsonify({"error": "No active meet", "rows": []})
     return jsonify({"rows": get_full_log(meet["meet_id"])})
+
+
+# ---------------------------------------------------------------------------
+# LOGS PAGE -- server log + each timing PC's client.log (mirrored to the share
+# by CTS_Client every 5 min). Read-only; sources are looked up by id, never by
+# a path taken from the request.
+# ---------------------------------------------------------------------------
+
+LOG_TAIL_MAX_LINES = 2000
+
+
+def _log_sources():
+    """[{id, label, path, mtime, size}] -- server first, then PCs newest first."""
+    sources = []
+
+    def add(sid, label, path):
+        try:
+            st = os.stat(path)
+            sources.append({"id": sid, "label": label, "path": path,
+                            "mtime": st.st_mtime, "size": st.st_size})
+        except OSError:
+            pass
+
+    add("server", "CTSTracking server", config.LOG_FILE)
+    pcs = []
+    try:
+        for name in os.listdir(config.WATCH_DIR):
+            if name.lower().startswith("ip") and "_" in name:
+                p = os.path.join(config.WATCH_DIR, name, "client.log")
+                if os.path.isfile(p):
+                    octet, _, host = name[2:].partition("_")
+                    pcs.append((f"pc:{name}", f".{octet} {host}", p))
+    except OSError as e:
+        log.debug(f"Logs page: share not readable: {e}")
+    for sid, label, p in pcs:
+        add(sid, label, p)
+    sources[1:] = sorted(sources[1:], key=lambda s: -s["mtime"])
+    return sources
+
+
+def _tail_lines(path, n):
+    """Last n lines of a text file, reading backwards from the end (the
+    server log is tens of MB, so never read it whole)."""
+    block, data = 65536, b""
+    with open(path, "rb") as f:
+        f.seek(0, os.SEEK_END)
+        pos = f.tell()
+        while pos > 0 and data.count(b"\n") <= n:
+            step = min(block, pos)
+            pos -= step
+            f.seek(pos)
+            data = f.read(step) + data
+    lines = data.decode("utf-8", errors="replace").splitlines()
+    return lines[-n:]
+
+
+@app.route("/api/logs/sources")
+def api_log_sources():
+    now = time.time()
+    return jsonify({"sources": [
+        {"id": s["id"], "label": s["label"], "size": s["size"],
+         "age_sec": max(0, now - s["mtime"])}
+        for s in _log_sources()]})
+
+
+@app.route("/api/logs/tail")
+def api_log_tail():
+    sid = request.args.get("source", "")
+    try:
+        n = max(1, min(int(request.args.get("lines", 300)), LOG_TAIL_MAX_LINES))
+    except ValueError:
+        n = 300
+    src = next((s for s in _log_sources() if s["id"] == sid), None)
+    if not src:
+        return jsonify({"error": "Unknown log source"}), 404
+    try:
+        lines = _tail_lines(src["path"], n)
+    except OSError as e:
+        return jsonify({"error": f"Could not read log: {e}"}), 500
+    return jsonify({"source": sid, "label": src["label"], "lines": lines,
+                    "age_sec": max(0, time.time() - src["mtime"])})
 
 
 # ---------------------------------------------------------------------------
