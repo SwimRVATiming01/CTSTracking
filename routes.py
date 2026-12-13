@@ -1066,11 +1066,6 @@ DASHBOARD_HTML = """
 <!-- Logs View (server + timing PC client logs) -->
 <div class="container" id="logs-view" style="display:none">
   <div style="padding:10px 14px;">
-    <div class="logs-controls" style="margin-bottom:8px;">
-      <span>Layout:</span>
-      <button class="logs-tab" id="logs-layout-tabs" onclick="setLogsLayout('tabs')">Tabs</button>
-      <button class="logs-tab" id="logs-layout-side" onclick="setLogsLayout('side')">Side by side</button>
-    </div>
     <div id="logs-tabs" class="logs-tabs"></div>
     <div class="logs-controls">
       <label><input type="checkbox" id="logs-problems" onchange="renderLogLines()"> Warnings/errors only</label>
@@ -1080,7 +1075,12 @@ DASHBOARD_HTML = """
           <option>200</option><option selected>500</option><option>1000</option><option>2000</option>
         </select></label>
       <label><input type="checkbox" id="logs-auto" checked onchange="scheduleLogsRefresh()"> Auto-refresh (30s)</label>
-      <label><input type="checkbox" id="logs-show-old" onchange="loadLogs()"> Show old (&gt;7 days)</label>
+      <label>Show
+        <select id="logs-range" onchange="loadLogs()">
+          <option value="3600" selected>Updated in the last hour</option>
+          <option value="604800">Updated in the last 7 days</option>
+          <option value="0">All</option>
+        </select></label>
       <button class="reorder-save" onclick="loadLogs()">Refresh</button>
       <span id="logs-status" class="logs-status"></span>
     </div>
@@ -1291,8 +1291,7 @@ function setView(v) {
 // LOGS PAGE
 // ---------------------------------------------------------------------------
 let logsSource = null, logsSources = [], logsData = {}, logsTimer = null;
-let logsLayout = localStorage.getItem('logsLayout') || 'tabs';
-const LOGS_STALE_SEC = 30 * 60, LOGS_OLD_SEC = 7 * 86400;
+const LOGS_STALE_SEC = 30 * 60;
 
 function logsAgeText(sec) {
   if (sec < 60) return Math.floor(sec) + 's';
@@ -1305,33 +1304,26 @@ function logsEsc(s) {
   return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
-function setLogsLayout(mode) {
-  logsLayout = mode;
-  localStorage.setItem('logsLayout', mode);
-  document.getElementById('logs-panes').innerHTML = '';
-  loadLogs();
-}
-
 function logsVisibleIds() {
-  if (logsLayout === 'side') return logsSources.map(s => s.id);
   return logsSource ? [logsSource] : [];
 }
 
+function logsLabel(src) {
+  return src.label + (src.assignment ? ' \u00b7 ' + src.assignment : '');
+}
+
 async function loadLogs() {
-  document.getElementById('logs-layout-tabs').classList.toggle('active', logsLayout === 'tabs');
-  document.getElementById('logs-layout-side').classList.toggle('active', logsLayout === 'side');
   try {
     const r = await fetch('/api/logs/sources');
     const data = await r.json();
-    const showOld = document.getElementById('logs-show-old').checked;
-    logsSources = (data.sources || []).filter(s => showOld || s.id === 'server' || s.age_sec < LOGS_OLD_SEC);
+    const range = Number(document.getElementById('logs-range').value);
+    logsSources = (data.sources || []).filter(s => !range || s.id === 'server' || s.age_sec < range);
     if (!logsSources.some(s => s.id === logsSource)) logsSource = logsSources.length ? logsSources[0].id : null;
     const tabs = document.getElementById('logs-tabs');
-    tabs.style.display = logsLayout === 'tabs' ? '' : 'none';
     tabs.innerHTML = logsSources.map(s => {
       const cls = 'logs-tab' + (s.id === logsSource ? ' active' : '') + (s.age_sec > LOGS_STALE_SEC ? ' stale' : '');
       return '<button class="' + cls + '" data-id="' + logsEsc(s.id) + '" onclick="selectLogSource(this.dataset.id)">' +
-             logsEsc(s.label) + '<span class="age">' + logsAgeText(s.age_sec) + ' ago</span></button>';
+             logsEsc(logsLabel(s)) + '<span class="age">' + logsAgeText(s.age_sec) + ' ago</span></button>';
     }).join('');
     await loadLogTails();
   } catch (e) {
@@ -1397,7 +1389,7 @@ function renderLogLines() {
     const head = pane.querySelector('.logs-pane-head'), body = pane.querySelector('.logs-body');
     const d = logsData[id] || {label: id, lines: [], age_sec: null};
     const src = logsSources.find(x => x.id === id) || {};
-    head.innerHTML = logsEsc(d.label) + (d.age_sec != null ? '<span class="age">updated ' + logsAgeText(d.age_sec) + ' ago</span>' : '') +
+    head.innerHTML = logsEsc(src.label ? logsLabel(src) : d.label) + (d.age_sec != null ? '<span class="age">updated ' + logsAgeText(d.age_sec) + ' ago</span>' : '') +
       (src.online ? '<button class="logs-redeploy" data-id="' + logsEsc(id) + '" onclick="redeployPc(this)" ' +
                     'title="Open any missing programs and the AHK script on this PC">Re-deploy</button>' : '');
     head.classList.toggle('stale', d.age_sec != null && d.age_sec > LOGS_STALE_SEC);
@@ -3773,16 +3765,33 @@ def _online_share_folders():
                 if c.get("share_folder") and (now - c["last_seen"]).total_seconds() <= HEARTBEAT_STALE}
 
 
+def _pc_assignments():
+    """{last IP octet: "Pool 1 Dolphin5" / "Pool 2 GEN7" ...} from the Peripherals
+    settings (Dolphin5 TCP hosts; Companion hosts are the GEN7 PCs)."""
+    from database import get_dolphin5_configs, get_companion_configs
+    out = {}
+    for configs, role in ((get_companion_configs(), "GEN7"), (get_dolphin5_configs(), "Dolphin5")):
+        for pool, cfg in sorted(configs.items()):
+            host = (cfg.get("host") or "").strip()
+            if host:
+                octet = host.rsplit(".", 1)[-1]
+                out[octet] = (out[octet] + " + " if octet in out else "") + f"Pool {pool} {role}"
+    return out
+
+
 @app.route("/api/logs/sources")
 def api_log_sources():
     global _logs_last_viewed
     _logs_last_viewed = time.time()
     now = time.time()
     online = _online_share_folders()
+    assignments = _pc_assignments()
     out = []
     for s in _log_sources():
         folder = s["id"][3:] if s["id"].startswith("pc:") else None
+        octet = folder[2:].partition("_")[0] if folder else None
         out.append({"id": s["id"], "label": s["label"], "size": s["size"],
+                    "assignment": assignments.get(octet) if octet else None,
                     "age_sec": max(0, now - s["mtime"]),
                     "online": folder in online if folder else None,
                     "client_version": online.get(folder) if folder else None})
