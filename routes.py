@@ -103,6 +103,7 @@ DASHBOARD_HTML = """
     header { background: #16213e; padding: 8px 14px; display: flex; align-items: center;
              gap: 12px; border-bottom: 2px solid #0f3460; flex-wrap: wrap; }
     header h1 { font-size: 15px; color: #e94560; letter-spacing: 1px; white-space: nowrap; }
+    .title-block { display: flex; flex-direction: column; line-height: 1.25; }
     .meet-name { color: #a0c4ff; font-size: 12px; }
     .version-tag { color: #666; font-size: 10px; }
     .version-tag.dirty { color: #d4a017; }
@@ -483,9 +484,14 @@ DASHBOARD_HTML = """
 <div id="sticky-top">
   <div id="pool-mismatch-banner"></div>
   <header>
-    <h1>CTS TRACKER</h1>
-    <span class="meet-name" id="meet-name">Loading...</span>
-    <div class="status-bar">
+    <div class="title-block">
+      <h1>CTS TRACKER</h1>
+      <span class="meet-name" id="meet-name">Loading...</span>
+    </div>
+    <!-- Pool 1/2 Last/Current/Next boxes hidden 2026-12-13 (unused; current/next are
+         highlighted in the table). Still filled in by loadDashboard -- remove the
+         style below to bring them back. -->
+    <div class="status-bar" style="display:none">
       <div class="pool-block p1" id="block-p1">
         <div class="pool-label">POOL 1</div>
         <div class="pool-row">Last: <span id="p1-last">&#8212;</span></div>
