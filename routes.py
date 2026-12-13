@@ -161,6 +161,15 @@ DASHBOARD_HTML = """
     header nav.header-nav { background: none; border: none; padding: 0; margin-left: auto;
                             flex-wrap: wrap; justify-content: flex-end; }
     header nav.header-nav .view-btn { margin-left: 0; }
+    .more-wrap { position: relative; }
+    #btn-more { background: #0f3460; color: #a0c4ff; }
+    #btn-more.active { background: #a0c4ff; color: #0d1117; }
+    .more-menu { display: none; position: absolute; right: 0; top: 100%; margin-top: 4px; z-index: 100;
+                 background: #16213e; border: 1px solid #0f3460; border-radius: 4px; padding: 6px;
+                 flex-direction: column; gap: 4px; min-width: 160px; box-shadow: 0 4px 12px rgba(0,0,0,.5); }
+    .more-menu.open { display: flex; }
+    .more-menu .view-btn { text-align: left; }
+    .more-sep { border-top: 1px solid #0f3460; margin: 2px 0; }
     #eta-bar { font-size: 11px; display: none; margin-right: 8px; }
     #eta-bar.show { display: inline; }
     .view-btn { border: none; padding: 3px 9px; border-radius: 4px; cursor: pointer;
@@ -519,16 +528,22 @@ DASHBOARD_HTML = """
     <nav class="header-nav">
       <div id="eta-bar"></div>
       <button class="view-btn" id="btn-schedule" onclick="setView('schedule')">Schedule</button>
-      <button class="view-btn" id="btn-log"      onclick="setView('log')">Full Log</button>
-      <button class="view-btn" id="btn-reorder"  onclick="setView('reorder')">Reorder</button>
-      <button class="view-btn" id="btn-history"  onclick="setView('history')">History</button>
-      <button class="view-btn" id="btn-trends"   onclick="setView('trends')">Trends</button>
-      <button class="view-btn" id="btn-harvested" onclick="setView('harvested')">Harvested Times</button>
       <button class="view-btn" id="btn-checklist" onclick="setView('checklist')">Checklist</button>
       <button class="view-btn" id="btn-peripherals" onclick="setView('peripherals')">Peripherals</button>
       <button class="view-btn" id="btn-logs" onclick="setView('logs')">Logs</button>
-      <button class="view-btn" id="btn-settings" onclick="setView('settings')">Settings</button>
-      <button class="view-btn" id="btn-restart"  onclick="restartServer()">Restart Server</button>
+      <div class="more-wrap">
+        <button class="view-btn" id="btn-more" onclick="toggleMoreMenu(event)">More &#9662;</button>
+        <div class="more-menu" id="more-menu">
+          <button class="view-btn" id="btn-log"      onclick="setView('log')">Full Log</button>
+          <button class="view-btn" id="btn-reorder"  onclick="setView('reorder')">Reorder</button>
+          <button class="view-btn" id="btn-history"  onclick="setView('history')">History</button>
+          <button class="view-btn" id="btn-trends"   onclick="setView('trends')">Trends</button>
+          <button class="view-btn" id="btn-harvested" onclick="setView('harvested')">Harvested Times</button>
+          <button class="view-btn" id="btn-settings" onclick="setView('settings')">Settings</button>
+          <div class="more-sep"></div>
+          <button class="view-btn" id="btn-restart"  onclick="restartServer()">Restart Server</button>
+        </div>
+      </div>
     </nav>
   </header>
 </div>
@@ -1295,6 +1310,7 @@ function setView(v) {
   document.getElementById('logs-view').style.display = v === 'logs' ? '' : 'none';
   document.getElementById('btn-logs').classList.toggle('active', v === 'logs');
   if (v === 'logs') loadLogs(); else stopLogsRefresh();
+  updateMoreButton();
   if (v === 'log')     loadFullLog();
   if (v === 'reorder') loadReorderView();
   if (v === 'history') loadSnapshots();
@@ -1434,6 +1450,21 @@ function scheduleLogsRefresh() {
 
 function stopLogsRefresh() {
   if (logsTimer) { clearTimeout(logsTimer); logsTimer = null; }
+}
+
+// "More" menu in the header: pages used less often, plus Restart Server.
+function toggleMoreMenu(e) {
+  e.stopPropagation();
+  document.getElementById('more-menu').classList.toggle('open');
+}
+document.addEventListener('click', () => document.getElementById('more-menu').classList.remove('open'));
+
+// When the current page is one from the menu, the More button names it.
+function updateMoreButton() {
+  const btn = document.getElementById('btn-more');
+  const active = document.querySelector('#more-menu .view-btn.active');
+  btn.textContent = active ? 'More: ' + active.textContent + ' ▾' : 'More ▾';
+  btn.classList.toggle('active', !!active);
 }
 
 setView('schedule');  // set initial active state
