@@ -164,7 +164,7 @@ DASHBOARD_HTML = """
     /* One look for every page button; the active page is solid. Restart Server keeps its red (#btn-restart). */
     header nav.header-nav .view-btn { background: #0f3460; color: #a0c4ff; }
     header nav.header-nav .view-btn:hover { background: #1a4a80; }
-    header nav.header-nav .view-btn.active { background: #a0c4ff; color: #0d1117; }
+    header nav.header-nav .view-btn.active { background: #6bff6b; color: #0d1117; }
     .more-wrap { position: relative; }
     .more-menu { display: none; position: absolute; right: 0; top: 100%; margin-top: 4px; z-index: 100;
                  background: #16213e; border: 1px solid #0f3460; border-radius: 4px; padding: 6px;
