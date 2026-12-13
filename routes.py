@@ -530,16 +530,16 @@ DASHBOARD_HTML = """
       <button class="view-btn" id="btn-schedule" onclick="setView('schedule')">Schedule</button>
       <button class="view-btn" id="btn-checklist" onclick="setView('checklist')">Checklist</button>
       <button class="view-btn" id="btn-peripherals" onclick="setView('peripherals')">Peripherals</button>
-      <button class="view-btn" id="btn-logs" onclick="setView('logs')">Logs</button>
+      <button class="view-btn" id="btn-settings" onclick="setView('settings')">Settings</button>
       <div class="more-wrap">
         <button class="view-btn" id="btn-more" onclick="toggleMoreMenu(event)">More &#9662;</button>
         <div class="more-menu" id="more-menu">
           <button class="view-btn" id="btn-log"      onclick="setView('log')">Full Log</button>
-          <button class="view-btn" id="btn-reorder"  onclick="setView('reorder')">Reorder</button>
-          <button class="view-btn" id="btn-history"  onclick="setView('history')">History</button>
-          <button class="view-btn" id="btn-trends"   onclick="setView('trends')">Trends</button>
           <button class="view-btn" id="btn-harvested" onclick="setView('harvested')">Harvested Times</button>
-          <button class="view-btn" id="btn-settings" onclick="setView('settings')">Settings</button>
+          <button class="view-btn" id="btn-history"  onclick="setView('history')">History</button>
+          <button class="view-btn" id="btn-logs"     onclick="setView('logs')">Logs</button>
+          <button class="view-btn" id="btn-reorder"  onclick="setView('reorder')">Reorder</button>
+          <button class="view-btn" id="btn-trends"   onclick="setView('trends')">Trends</button>
           <div class="more-sep"></div>
           <button class="view-btn" id="btn-restart"  onclick="restartServer()">Restart Server</button>
         </div>
