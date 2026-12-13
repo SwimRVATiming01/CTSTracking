@@ -89,7 +89,7 @@ DASHBOARD_HTML = """
 <head>
   <meta charset="UTF-8">
   <title>CTS Tracker</title>
-  <link rel="icon" type="image/png" href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAACXBIWXMAAB7CAAAewgFu0HU+AAACYklEQVRYhe3XS4jPURQH8M9vjPHKYyavotiQPBZIYpBYSpJHJhsLlKbYsVA2XhFFkpVIEhsJk0d51VBCUeMVkmKSvIqZDKaxuPdnrn9/ozT/LMyp2+/ec07nfH/n9bu/rK2tzb+ksn/qvQtAFwCUZ2ffl8LuQNxCT9yPqyGux/jptLwU3jEJI+N+KOYmsuYIYj8OZs68KxEGhzEZo9CjiPwDqkoVAVgRn4MxFgNwQIgInKd0KUjpTVxVGBJ577GF0nRBf4xBVsC/mvA24UEpAMzBCzzEZSH8sBzjEr07+aazAZwWIgCzsVoowA0Fvuqj7ujOBtCn4NwLNZhQwO+G+WjobADbkv1HXMehDvS7l2IOTMMgXEI1FuBKXOMxS4hAPe7lADJMjcJeeCdMq3rMRG+cEopqRnTUhAsYFp22og23UYG+QhQG4pNQC41owTx8x818DuzDGsWLci/WRZArsTWRZViL9UX0P2I7diSy6zEKeaG2lgk9WxudN6MOL6PCU1TGfU3y9jktxfTkfEb4DvyOqhPn0K08MnNqFXK1RwhtIy5GWS1GFBjcIEy4nE7gaAcA3uIaFuWMMslQEPK2C8cisGl4lKAfXmBwYgLqM0Z34BwOYjGOpwDuCqF8nigOwipsjMotBYbyq3SmfbzWCVHriJri820KAF4JBbYMm4VUEKp5huQCIVTvySLGz/3BeVEqw0KhOuuE3FT6tRsq0C85P8NOfE14n3HjbwCUCzmB7liSGMyEVjqCKUIv98Vu4br1WnuHvMITfBGi1xxtfIvrS7SXg27J+VnXn1EXgP8ewA8IEYfODztEYQAAAABJRU5ErkJggg==">
+  <link rel="icon" type="image/png" href="/static/swimrva_favicon_64.png">
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
     body { font-family: monospace; font-size: 12px; background: #1a1a2e; color: #e0e0e0; }
@@ -103,6 +103,7 @@ DASHBOARD_HTML = """
     header { background: #16213e; padding: 8px 14px; display: flex; align-items: center;
              gap: 12px; border-bottom: 2px solid #0f3460; flex-wrap: wrap; }
     header h1 { font-size: 15px; color: #e94560; letter-spacing: 1px; white-space: nowrap; }
+    .header-logo { height: 36px; width: auto; display: block; }
     .title-block { display: flex; flex-direction: column; line-height: 1.25; }
     .meet-name { color: #a0c4ff; font-size: 12px; }
     .version-tag { color: #666; font-size: 10px; }
@@ -484,6 +485,7 @@ DASHBOARD_HTML = """
 <div id="sticky-top">
   <div id="pool-mismatch-banner"></div>
   <header>
+    <img class="header-logo" src="/static/swimrva_logo.png" alt="SwimRVA">
     <div class="title-block">
       <h1>CTS TRACKER</h1>
       <span class="meet-name" id="meet-name">Loading...</span>
