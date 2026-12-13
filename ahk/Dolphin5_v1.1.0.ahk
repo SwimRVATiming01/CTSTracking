@@ -22,8 +22,9 @@ SetWorkingDir(A_ScriptDir) ; Relative paths resolve from this script's folder
 ; The reset-dialog auto-close runs in every mode, including none.
 ; If CTSTracking can't be reached or answers anything else, it runs "none" (leave Meet Manager alone).
 ;
-; While a heat runs, a small box (never takes focus) shows a countdown to "Meet Manager ready"
-; and the list of steps. Errors turn it red for 10 s. Move it with DISPLAY_POSITION below, or
+; While a heat runs, a small box (never takes focus) shows a countdown to "Meet Manager ready",
+; whether Dolphin5's reset dialog was seen and closed for this heat, and the list of steps.
+; A reset with no heat box up (e.g. No MM mode) shows a small green "Dolphin reset" box for a few seconds. Errors turn it red for 10 s. Move it with DISPLAY_POSITION below, or
 ; right-click the tray icon > Display position (that choice is remembered on this PC).
 ; Everything is also written to C:\Temp\dolphin5_hud.txt.
 ;
@@ -47,6 +48,9 @@ DISPLAY_INI        := "C:\CTSClient\dolphin5_display.ini"
 DISPLAY_MARGIN     := 20     ; pixels from the screen edge
 DONE_SHOW_MS       := 2000   ; how long "Done" stays up
 ERROR_SHOW_MS      := 10000  ; how long a red error stays up
+RESET_RECENT_MS    := 15000  ; a reset closed this long before a heat's box opens counts for that heat
+RESET_TOAST_DELAY_MS := 1500 ; a reset with no heat box: wait this long (a box may be about to open)...
+RESET_TOAST_SHOW_MS  := 2500 ; ...then show the small "Dolphin reset" box this long
 
 DOLPHIN_EXE        := "ahk_exe Dolphin50.exe"
 RESET_DIALOG       := "ahk_class #32770 ahk_exe Dolphin50.exe"
@@ -107,15 +111,23 @@ SetDisplayPosition(name, *) {
 
 ; Box state: the Gui, its controls, the step list and when the countdown ends.
 box := "", boxTitle := "", boxBig := "", boxLines := [], boxSteps := [], boxEnd := 0, boxCurrent := 0
+boxReset := "", boxOpenTick := 0, boxEnded := false   ; the heat box's "Dolphin reset" line
+
+; Reset dialog state, shared by the auto-close timer and the box.
+resetOpen := false, lastResetTick := 0, lastResetClicks := 0
+toast := ""                                           ; the small reset box shown when no heat box is up
 
 ; Opens the box. steps = [[label, seconds], ...]; the countdown is the sum of the seconds.
-ShowBox(title, steps) {
-    global box, boxTitle, boxBig, boxLines, boxSteps, boxEnd, boxCurrent
+; showReset adds a "Dolphin reset" line above the steps (heat boxes only).
+ShowBox(title, steps, showReset := false) {
+    global box, boxTitle, boxBig, boxLines, boxSteps, boxEnd, boxCurrent, boxReset, boxOpenTick, boxEnded
     CloseBox()
+    CloseToast()
     total := 0
     for s in steps
         total += s[2]
-    boxSteps := steps, boxCurrent := 0
+    boxSteps := steps, boxCurrent := 0, boxEnded := false
+    boxOpenTick := A_TickCount
     boxEnd := A_TickCount + total * 1000
 
     box := Gui("+AlwaysOnTop -Caption +ToolWindow +E0x08000000")   ; E0x08000000 = never take focus
@@ -125,6 +137,12 @@ ShowBox(title, steps) {
     boxTitle := box.AddText("w280", title)
     box.SetFont("s32 cWhite", "Segoe UI")
     boxBig := box.AddText("w280 Center", Format("{:.1f}s", total))
+    boxReset := ""
+    if showReset {
+        box.SetFont("s11 c777777", "Segoe UI")
+        boxReset := box.AddText("w280", "")
+        UpdateResetLine()
+    }
     box.SetFont("s11 c777777", "Segoe UI")
     boxLines := []
     for s in steps
@@ -132,6 +150,49 @@ ShowBox(title, steps) {
     PlaceBox()
     if (total > 0)
         SetTimer(UpdateCountdown, 100)
+}
+
+; The heat box's reset line:
+;   ✓ green  -- the dialog was closed within RESET_RECENT_MS before this box opened, or while it is up
+;   …  grey  -- not seen yet (or the dialog is open right now)
+;   ⚠ amber  -- the countdown finished and no reset dialog was seen for this heat
+UpdateResetLine() {
+    global boxReset, boxOpenTick, boxEnded, resetOpen, lastResetTick, lastResetClicks, RESET_RECENT_MS
+    if !IsObject(boxReset)
+        return
+    if (lastResetTick && lastResetTick >= boxOpenTick - RESET_RECENT_MS)
+        boxReset.SetFont("cA0D8A0 norm"), boxReset.Value := "✓  Dolphin reset (" lastResetClicks " click" (lastResetClicks = 1 ? "" : "s") ")"
+    else if resetOpen
+        boxReset.SetFont("cBBBBBB norm"), boxReset.Value := "…  Dolphin reset dialog open"
+    else if boxEnded
+        boxReset.SetFont("cFFB347 bold"), boxReset.Value := "⚠  Dolphin reset not seen"
+    else
+        boxReset.SetFont("c777777 norm"), boxReset.Value := "…  Dolphin reset: waiting"
+}
+
+; Small box for a reset that happened with no heat box up. Closes on its own.
+ShowResetToast() {
+    global box, boxReset, toast, lastResetClicks, RESET_TOAST_SHOW_MS, DISPLAY_POSITION, DISPLAY_MARGIN
+    if (IsObject(box) && IsObject(boxReset))      ; a heat box opened meanwhile -- its reset line shows it
+        return
+    CloseToast()
+    toast := Gui("+AlwaysOnTop -Caption +ToolWindow +E0x08000000")
+    toast.BackColor := "1E3A1E"
+    toast.MarginX := 14, toast.MarginY := 8
+    toast.SetFont("s14 cA0D8A0", "Segoe UI")
+    toast.AddText("w240", "✓  Dolphin reset")
+    toast.SetFont("s10 cBBBBBB", "Segoe UI")
+    toast.AddText("w240", lastResetClicks " click" (lastResetClicks = 1 ? "" : "s") " -- " FormatTime(, "HH:mm:ss"))
+    PlaceGui(toast)
+    SetTimer(CloseToast, -RESET_TOAST_SHOW_MS)
+}
+
+CloseToast() {
+    global toast
+    SetTimer(CloseToast, 0)
+    if IsObject(toast)
+        toast.Destroy()
+    toast := ""
 }
 
 ; Moves on to step i (1-based): earlier steps ticked, step i marked, later ones dim.
@@ -158,6 +219,17 @@ UpdateCountdown() {
     }
     remaining := Max(0, (boxEnd - A_TickCount) / 1000)
     boxBig.Value := Format("{:.1f}s", remaining)
+    if (remaining = 0)
+        MarkBoxEnded()
+}
+
+; Countdown over: from now on, "not seen yet" becomes the amber warning.
+MarkBoxEnded() {
+    global boxEnded
+    if !boxEnded {
+        boxEnded := true
+        UpdateResetLine()
+    }
 }
 
 ; Success: tick everything, show Done, close after DONE_SHOW_MS.
@@ -167,6 +239,7 @@ BoxDone() {
         return
     SetTimer(UpdateCountdown, 0)
     SetStep(boxLines.Length + 1)
+    MarkBoxEnded()
     boxBig.Value := "Done"
     SetTimer(CloseBox, -DONE_SHOW_MS)
 }
@@ -200,19 +273,24 @@ BoxNotice(title, msg) {
 }
 
 CloseBox() {
-    global box
+    global box, boxReset
     SetTimer(UpdateCountdown, 0)
     SetTimer(CloseBox, 0)
     if IsObject(box)
         box.Destroy()
-    box := ""
+    box := "", boxReset := ""
 }
 
 ; Sizes the box to its contents and puts it in the DISPLAY_POSITION corner, without focus.
 PlaceBox() {
-    global box, DISPLAY_POSITION, DISPLAY_MARGIN
-    box.Show("Hide AutoSize")
-    box.GetPos(, , &w, &h)
+    global box
+    PlaceGui(box)
+}
+
+PlaceGui(g) {
+    global DISPLAY_POSITION, DISPLAY_MARGIN
+    g.Show("Hide AutoSize")
+    g.GetPos(, , &w, &h)
     MonitorGetWorkArea(MonitorGetPrimary(), &left, &top, &right, &bottom)
     m := DISPLAY_MARGIN
     switch DISPLAY_POSITION {
@@ -222,11 +300,11 @@ PlaceBox() {
         case "Center":      x := (left + right - w) // 2, y := (top + bottom - h) // 2
         default:            x := right - w - m,     y := top + m          ; TopRight
     }
-    box.Show("NoActivate x" x " y" y)
+    g.Show("NoActivate x" x " y" y)
 }
 
 ShowTestDisplay() {
-    ShowBox("Test display (" DISPLAY_POSITION ")", [["Open Run the Meet", 1], ["Select race", 1], ["Verify Dolphin race", 1]])
+    ShowBox("Test display (" DISPLAY_POSITION ")", [["Open Run the Meet", 1], ["Select race", 1], ["Verify Dolphin race", 1]], true)
     SetStep(2)
     SetTimer(CloseBox, -3000)
 }
@@ -239,12 +317,18 @@ ShowTestDisplay() {
 SetTimer(CloseResetDialog, DIALOG_POLL_MS)   ; check for the dialog every 100 ms, forever
 
 CloseResetDialog() {
-    global RESET_DIALOG, RESET_DIALOG_TEXT
+    global RESET_DIALOG, RESET_DIALOG_TEXT, RESET_TOAST_DELAY_MS
+    global resetOpen, lastResetTick, lastResetClicks, box, boxReset
     static dialogHwnd := 0, clicks := 0
     ; Only a window that no longer exists counts as closed; a failed text read just retries next tick.
     if dialogHwnd && !WinExist("ahk_id " dialogHwnd) {
         Log("Reset dialog closed (" clicks " click" (clicks = 1 ? "" : "s") ")")
         dialogHwnd := 0
+        resetOpen := false, lastResetTick := A_TickCount, lastResetClicks := clicks
+        if (IsObject(box) && IsObject(boxReset))
+            UpdateResetLine()                                           ; heat box up: tick its reset line
+        else
+            SetTimer(ShowResetToast, -RESET_TOAST_DELAY_MS)             ; else the small box, unless a heat box opens first
     }
     try {
         hwnd := WinExist(RESET_DIALOG)                                  ; any Dolphin5 dialog open?
@@ -253,6 +337,8 @@ CloseResetDialog() {
                 dialogHwnd := hwnd
                 clicks := 0
                 Log("Reset dialog detected")
+                resetOpen := true
+                UpdateResetLine()
             }
             clicks++
             ControlClick("OK", hwnd)                                    ; press its OK button without focusing it
@@ -299,7 +385,7 @@ RunMeetManager(action, advanceKey) {
     steps.Push(["Advance to next " (advanceKey = "{F5}" ? "heat" : "event"), 5])
     steps.Push(["Resync Meet Manager", 0])
     modeNames := Map("dolphin", "Dolphin only", "both", "Dolphin + CTS", "adjudicate", "Adjudicate")
-    ShowBox(action " -- " modeNames[mode], steps)
+    ShowBox(action " -- " modeNames[mode], steps, true)
     step := 0
 
     ; Give Dolphin5 time to save this race's results before Meet Manager reads them,
