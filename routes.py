@@ -104,7 +104,13 @@ DASHBOARD_HTML = """
              gap: 12px; border-bottom: 2px solid #0f3460; flex-wrap: wrap; }
     header h1 { font-size: 15px; color: #e94560; letter-spacing: 1px; white-space: nowrap; }
     .header-logo { height: 36px; width: auto; display: block; }
-    .title-block { display: flex; flex-direction: column; line-height: 1.25; }
+    .title-block { display: flex; flex-direction: column; line-height: 1.25;
+                   position: relative; padding: 2px 10px; min-width: 150px; }
+    /* SwimRVA logo as a faint watermark behind the title + meet name */
+    .title-block::before { content: ""; position: absolute; inset: 0; z-index: 0; pointer-events: none;
+                           background: url(/static/swimrva_logo.png) no-repeat center / contain;
+                           opacity: 0.18; }
+    .title-block > * { position: relative; z-index: 1; }
     .meet-name { color: #a0c4ff; font-size: 12px; }
     .version-tag { color: #666; font-size: 10px; }
     .version-tag.dirty { color: #d4a017; }
@@ -485,7 +491,6 @@ DASHBOARD_HTML = """
 <div id="sticky-top">
   <div id="pool-mismatch-banner"></div>
   <header>
-    <img class="header-logo" src="/static/swimrva_logo.png" alt="SwimRVA">
     <div class="title-block">
       <h1>CTS TRACKER</h1>
       <span class="meet-name" id="meet-name">Loading...</span>
