@@ -157,7 +157,11 @@ DASHBOARD_HTML = """
     /* NAV */
     nav { background: #16213e; padding: 5px 14px; display: flex; gap: 6px;
           border-bottom: 1px solid #0f3460; align-items: center; }
-    #eta-bar { font-size: 11px; display: none; }
+    /* Tabs live in the header row (right side) since 2026-12-13 */
+    header nav.header-nav { background: none; border: none; padding: 0; margin-left: auto;
+                            flex-wrap: wrap; justify-content: flex-end; }
+    header nav.header-nav .view-btn { margin-left: 0; }
+    #eta-bar { font-size: 11px; display: none; margin-right: 8px; }
     #eta-bar.show { display: inline; }
     .view-btn { border: none; padding: 3px 9px; border-radius: 4px; cursor: pointer;
                 font-family: monospace; font-size: 11px; margin-left: auto; }
@@ -512,21 +516,21 @@ DASHBOARD_HTML = """
         <div class="pool-row">Next: <span id="p2-next">&#8212;</span></div>
       </div>
     </div>
+    <nav class="header-nav">
+      <div id="eta-bar"></div>
+      <button class="view-btn" id="btn-schedule" onclick="setView('schedule')">Schedule</button>
+      <button class="view-btn" id="btn-log"      onclick="setView('log')">Full Log</button>
+      <button class="view-btn" id="btn-reorder"  onclick="setView('reorder')">Reorder</button>
+      <button class="view-btn" id="btn-history"  onclick="setView('history')">History</button>
+      <button class="view-btn" id="btn-trends"   onclick="setView('trends')">Trends</button>
+      <button class="view-btn" id="btn-harvested" onclick="setView('harvested')">Harvested Times</button>
+      <button class="view-btn" id="btn-checklist" onclick="setView('checklist')">Checklist</button>
+      <button class="view-btn" id="btn-peripherals" onclick="setView('peripherals')">Peripherals</button>
+      <button class="view-btn" id="btn-logs" onclick="setView('logs')">Logs</button>
+      <button class="view-btn" id="btn-settings" onclick="setView('settings')">Settings</button>
+      <button class="view-btn" id="btn-restart"  onclick="restartServer()">Restart Server</button>
+    </nav>
   </header>
-  <nav>
-    <div id="eta-bar"></div>
-    <button class="view-btn" id="btn-schedule" onclick="setView('schedule')">Schedule</button>
-    <button class="view-btn" id="btn-log"      onclick="setView('log')">Full Log</button>
-    <button class="view-btn" id="btn-reorder"  onclick="setView('reorder')">Reorder</button>
-    <button class="view-btn" id="btn-history"  onclick="setView('history')">History</button>
-    <button class="view-btn" id="btn-trends"   onclick="setView('trends')">Trends</button>
-    <button class="view-btn" id="btn-harvested" onclick="setView('harvested')">Harvested Times</button>
-    <button class="view-btn" id="btn-checklist" onclick="setView('checklist')">Checklist</button>
-    <button class="view-btn" id="btn-peripherals" onclick="setView('peripherals')">Peripherals</button>
-    <button class="view-btn" id="btn-logs" onclick="setView('logs')">Logs</button>
-    <button class="view-btn" id="btn-settings" onclick="setView('settings')">Settings</button>
-    <button class="view-btn" id="btn-restart"  onclick="restartServer()">Restart Server</button>
-  </nav>
 </div>
 
 <!-- Schedule View -->
