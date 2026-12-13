@@ -63,7 +63,7 @@ except ImportError:
 
 # Bump on every rebuild of dist/CTS_Client.exe. CTSTracking reads this line
 # from its own copy of client.py and flags machines reporting anything else.
-CLIENT_VERSION = "2.3.1"
+CLIENT_VERSION = "2.4.0"
 
 # Where the .exe must be deployed on every machine. Running it from Google
 # Drive (or anything synced) breaks updates -- the running .exe is locked --
@@ -118,6 +118,18 @@ DISCOVERY_TIMEOUT  = 3    # seconds to wait for server discovery response
 # client.log into it so every machine's log can be read from one place.
 SHARE_UPKEEP_INTERVAL = 30    # seconds
 LOG_MIRROR_INTERVAL   = 300   # seconds
+LOG_MIRROR_FAST_INTERVAL = 30  # seconds, while someone has CTSTracking's Logs page open
+
+# The AHK script's own log, mirrored next to client.log as ahk.log (CTSTracking
+# merges the two into one timeline). First existing file wins. Only the last
+# AHK_LOG_MIRROR_BYTES are copied -- the AHK log is never trimmed.
+AHK_LOG_PATHS = [r"C:\Temp\dolphin5_hud.txt"]
+AHK_LOG_MIRROR_BYTES = 1024 * 1024
+
+# Set from the heartbeat reply: CTSTracking says when its Logs page is open,
+# and passes on a Re-deploy request (handled by the window, see run_window).
+_fast_mirror = False
+_redeploy_handler = None
 
 # How often to look again for C:\CTSDolphin when it isn't there (normal on GEN7)
 DOLPHIN_FOLDER_RECHECK = 30   # seconds
@@ -405,6 +417,27 @@ def _write_server_file(server):
         log.warning(f"Could not write {SERVER_FILE}: {e}")
 
 
+def _handle_heartbeat_reply(raw):
+    """Act on CTSTracking's answer: fast log mirroring on/off, and Re-deploy."""
+    global _fast_mirror
+    try:
+        reply = json.loads(raw or b"{}")
+    except ValueError:
+        return
+    fast = bool(reply.get("log_mirror_fast"))
+    if fast != _fast_mirror:
+        _fast_mirror = fast
+        log.info(f"Log mirroring: {'every %ss (Logs page open)' % LOG_MIRROR_FAST_INTERVAL if fast else 'every %ss' % LOG_MIRROR_INTERVAL}")
+        if fast:   # don't make the person watching wait for the next slow copy
+            threading.Thread(target=mirror_log_to_share, daemon=True).start()
+    if reply.get("redeploy"):
+        log.info("Re-deploy requested by CTSTracking")
+        if _redeploy_handler:
+            _redeploy_handler("CTSTracking")
+        else:
+            log.warning("Re-deploy: machine type not set, nothing to deploy")
+
+
 def _heartbeat_loop():
     """
     Background thread: discover the server via UDP broadcast, then send
@@ -432,7 +465,9 @@ def _heartbeat_loop():
                 headers={"Content-Type": "application/json"},
                 method="POST",
             )
-            urllib.request.urlopen(req, timeout=5)
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                reply = resp.read()
+            _handle_heartbeat_reply(reply)
         except Exception as e:
             log.debug(f"Heartbeat failed: {e} — will re-discover")
             server = None
@@ -461,25 +496,56 @@ def ensure_share_subfolder():
         return False
 
 
-def mirror_log_to_share():
-    """Copy client.log into this machine's share subfolder."""
+_mirrored = {}   # source path -> (mtime, size) last copied; unchanged files are skipped
+
+
+def _mirror_one(src, dest_name, tail_bytes=None):
     try:
-        if os.path.isfile(LOG_PATH) and ensure_share_subfolder():
-            shutil.copyfile(LOG_PATH, os.path.join(SERVER_WATCH_FOLDER, SHARE_SUBFOLDER, "client.log"))
+        st = os.stat(src)
+    except OSError:
+        return
+    sig = (st.st_mtime, st.st_size)
+    if _mirrored.get(src) == sig:
+        return
+    dest = os.path.join(SERVER_WATCH_FOLDER, SHARE_SUBFOLDER, dest_name)
+    try:
+        if tail_bytes and st.st_size > tail_bytes:
+            with open(src, "rb") as f:
+                f.seek(st.st_size - tail_bytes)
+                data = f.read()
+            data = data[data.find(b"\n") + 1:]          # start on a whole line
+            with open(dest, "wb") as f:
+                f.write(data)
+        else:
+            shutil.copyfile(src, dest)
+        _mirrored[src] = sig
     except OSError as e:
-        log.debug(f"Log mirror failed: {e}")
+        log.debug(f"Log mirror failed ({dest_name}): {e}")
+
+
+def mirror_log_to_share():
+    """Copy client.log, and the AHK log if there is one, into this machine's
+    share subfolder. Files that haven't changed since the last copy are skipped."""
+    if not ensure_share_subfolder():
+        return
+    _mirror_one(LOG_PATH, "client.log")
+    ahk_log = next((p for p in AHK_LOG_PATHS if os.path.isfile(p)), None)
+    if ahk_log:
+        _mirror_one(ahk_log, "ahk.log", AHK_LOG_MIRROR_BYTES)
 
 
 def _share_upkeep_loop():
     """Background thread: keep the share subfolder in place, and mirror the
-    log every LOG_MIRROR_INTERVAL seconds."""
+    logs every LOG_MIRROR_INTERVAL seconds (LOG_MIRROR_FAST_INTERVAL while
+    CTSTracking's Logs page is open)."""
     last_mirror = 0
     while True:
         ensure_share_subfolder()
-        if time.time() - last_mirror >= LOG_MIRROR_INTERVAL:
+        interval = LOG_MIRROR_FAST_INTERVAL if _fast_mirror else LOG_MIRROR_INTERVAL
+        if time.time() - last_mirror >= interval:
             mirror_log_to_share()
             last_mirror = time.time()
-        time.sleep(SHARE_UPKEEP_INTERVAL)
+        time.sleep(min(SHARE_UPKEEP_INTERVAL, LOG_MIRROR_FAST_INTERVAL) if _fast_mirror else SHARE_UPKEEP_INTERVAL)
 
 
 # ===========================================================================
@@ -650,14 +716,30 @@ def run_window(observer):
     if launcher.DRY_RUN:
         tk.Label(frame, text="DEV RUN: nothing is launched (set CTS_LAUNCH=1)",
                  fg="#B00020", font=("Segoe UI", 9)).pack(anchor="w")
-    button = tk.Button(frame, text="Check for updates", state="disabled", font=("Segoe UI", 11), padx=10, pady=3)
-    button.pack(anchor="w", pady=(12, 0))
+    buttons = tk.Frame(frame)
+    buttons.pack(anchor="w", pady=(12, 0))
+    button = tk.Button(buttons, text="Check for updates", state="disabled", font=("Segoe UI", 11), padx=10, pady=3)
+    button.pack(side="left")
+    redeploy_button = tk.Button(buttons, text="Re-deploy", state="disabled", font=("Segoe UI", 11), padx=10, pady=3)
+    redeploy_button.pack(side="left", padx=(8, 0))
+    if kind:
+        tk.Label(frame, text="Re-deploy opens any missing program and the AHK script.",
+                 fg="#555555", font=("Segoe UI", 9)).pack(anchor="w", pady=(4, 0))
+    deploy_lock = threading.Lock()
 
     def set_from_thread(var, text):
         root.after(0, var.set, text)
 
-    def startup():
+    def deploy(reason):
+        """Startup, and Re-deploy (button or CTSTracking): open whatever of this
+        type's programs isn't running, and start the newest AHK script if it
+        isn't. Anything already running is left alone. One at a time."""
+        if not deploy_lock.acquire(blocking=False):
+            log.info(f"Deploy ({reason}) skipped: one is already running")
+            return
+        root.after(0, lambda: redeploy_button.config(state="disabled"))
         try:
+            log.info(f"Deploy: {reason}")
             paths = launcher.load_program_paths(INSTALL_DIR)
             # Script first, then programs, then start it (as planned); the sync
             # is what can take a few seconds if the share is slow.
@@ -667,10 +749,25 @@ def run_window(observer):
                 f"{PROGRAM_LABELS[k]} {s}" for k, s in results))
             status = launcher.start_script(kind, script) if script else "No AHK script found"
             set_from_thread(script_var, "AHK: " + status)
+            log.info(f"Deploy done: {', '.join(f'{k} {s}' for k, s in results)}; AHK {status}")
         except Exception as e:
-            log.exception("Startup failed")
-            set_from_thread(script_var, f"Startup error: {e}")
-        root.after(0, lambda: button.config(state="normal"))
+            log.exception("Deploy failed")
+            set_from_thread(script_var, f"Deploy error: {e}")
+        finally:
+            deploy_lock.release()
+        root.after(0, lambda: (button.config(state="normal"), redeploy_button.config(state="normal")))
+
+    def startup():
+        deploy("startup")
+
+    def redeploy(reason="Re-deploy button"):
+        set_from_thread(programs_var, "Programs: re-deploying...")
+        threading.Thread(target=deploy, args=(reason,), daemon=True).start()
+
+    redeploy_button.config(command=redeploy)
+    if kind:
+        global _redeploy_handler
+        _redeploy_handler = lambda source: root.after(0, redeploy, f"Re-deploy from {source}")
 
     def check_updates():
         button.config(state="disabled")
@@ -725,6 +822,7 @@ def run_window(observer):
             menu=pystray.Menu(
                 pystray.MenuItem("Show status", on_tk(show_window), default=True),
                 pystray.MenuItem("Check for updates", on_tk(tray_update)),
+                pystray.MenuItem("Re-deploy", on_tk(lambda: (show_window(), redeploy("tray menu")) if kind else show_window())),
                 pystray.Menu.SEPARATOR,
                 pystray.MenuItem("Exit CTS Client", on_tk(stop_client)),
             ))

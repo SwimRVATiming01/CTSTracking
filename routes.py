@@ -4,6 +4,7 @@ routes.py - Flask app, dashboard HTML, and all API routes.
 
 import logging
 import os
+import re
 import socket
 import subprocess
 import sys
@@ -141,6 +142,8 @@ DASHBOARD_HTML = """
                       overflow: hidden; text-overflow: ellipsis; }
     .logs-pane-head.stale { color: #666; }
     .logs-pane-head .age { color: #888; margin-left: 6px; }
+    .logs-redeploy { float: right; border: 1px solid #a0c4ff; background: #0f3460; color: #fff; cursor: pointer;
+                     font-family: monospace; font-size: 10px; padding: 0 6px; border-radius: 3px; }
     .logs-body .ln-warn { color: #ffb347; }
     .logs-body .ln-err { color: #ff6b6b; font-weight: bold; }
     /* NAV */
@@ -1081,7 +1084,7 @@ DASHBOARD_HTML = """
       <button class="reorder-save" onclick="loadLogs()">Refresh</button>
       <span id="logs-status" class="logs-status"></span>
     </div>
-    <div class="logs-note">PC logs are copied to the share by CTS_Client every 5 minutes, so they can be up to 5 minutes behind.</div>
+    <div class="logs-note">PC logs are copied to the share by CTS_Client: every 30 s while this page is open (client 2.4.0+), otherwise every 5 min. Older clients: every 5 min, client log only.</div>
     <div id="logs-panes" class="logs-panes"></div>
   </div>
 </div>
@@ -1344,6 +1347,22 @@ function selectLogSource(id) {
   loadLogTails();
 }
 
+async function redeployPc(btn) {
+  const id = btn.dataset.id;
+  const name = id.replace(/^pc:/, '');
+  if (!confirm('Re-deploy ' + name + '?\\n\\nCTS_Client on that PC will open any expected program that is not running, ' +
+               'and start its AHK script if needed. Nothing already running is closed (except an older AHK version).')) return;
+  try {
+    const r = await fetch('/api/logs/redeploy', {method: 'POST', headers: {'Content-Type': 'application/json'},
+                                                 body: JSON.stringify({source: id})});
+    const d = await r.json();
+    document.getElementById('logs-status').textContent = d.error ? d.error :
+      'Re-deploy sent to ' + name + ': it runs at that PC\u2019s next check-in (within 30 s); watch its log.';
+  } catch (e) {
+    document.getElementById('logs-status').textContent = 'Re-deploy failed: ' + e;
+  }
+}
+
 async function loadLogTails() {
   const status = document.getElementById('logs-status');
   const ids = logsVisibleIds();
@@ -1377,7 +1396,10 @@ function renderLogLines() {
     const pane = panes.children[k];
     const head = pane.querySelector('.logs-pane-head'), body = pane.querySelector('.logs-body');
     const d = logsData[id] || {label: id, lines: [], age_sec: null};
-    head.innerHTML = logsEsc(d.label) + (d.age_sec != null ? '<span class="age">updated ' + logsAgeText(d.age_sec) + ' ago</span>' : '');
+    const src = logsSources.find(x => x.id === id) || {};
+    head.innerHTML = logsEsc(d.label) + (d.age_sec != null ? '<span class="age">updated ' + logsAgeText(d.age_sec) + ' ago</span>' : '') +
+      (src.online ? '<button class="logs-redeploy" data-id="' + logsEsc(id) + '" onclick="redeployPc(this)" ' +
+                    'title="Open any missing programs and the AHK script on this PC">Re-deploy</button>' : '');
     head.classList.toggle('stale', d.age_sec != null && d.age_sec > LOGS_STALE_SEC);
     const atBottom = body.scrollTop + body.clientHeight >= body.scrollHeight - 30;
     const out = [];
@@ -3650,6 +3672,16 @@ def api_full_log():
 # ---------------------------------------------------------------------------
 
 LOG_TAIL_MAX_LINES = 2000
+LOGS_WATCH_WINDOW_SEC = 90     # Logs page counts as open this long after its last poll
+AHK_LOG_NAME = "ahk.log"       # CTS_Client 2.4.0+ mirrors the PC's AHK log under this name
+
+_logs_last_viewed = 0.0        # time.time() of the last Logs page poll
+_redeploy_requests = {}        # share folder name -> time requested; handed out once by the heartbeat
+_redeploy_lock = threading.Lock()
+
+
+def logs_page_watched():
+    return time.time() - _logs_last_viewed <= LOGS_WATCH_WINDOW_SEC
 
 
 def _log_sources():
@@ -3697,13 +3729,78 @@ def _tail_lines(path, n):
     return lines[-n:]
 
 
+_CLIENT_TS = re.compile(r"^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})")
+_AHK_TS = re.compile(r"^(\d{2}:\d{2}:\d{2}) ?(.*)$")
+
+
+def _merge_pc_logs(client_lines, ahk_path, n):
+    """One timeline from client.log + the mirrored AHK log. AHK lines carry
+    only HH:MM:SS, so they take the AHK file's date (or the day before, for a
+    time later than the file was last written). Lines without a timestamp keep
+    the one above them. AHK lines are tagged [AHK]."""
+    try:
+        ahk_lines = _tail_lines(ahk_path, n)
+        ahk_mtime = datetime.fromtimestamp(os.path.getmtime(ahk_path))
+    except OSError:
+        return client_lines
+    merged, last = [], ""
+    for i, line in enumerate(client_lines):
+        m = _CLIENT_TS.match(line)
+        last = m.group(1) if m else last
+        merged.append((last, 0, i, line))
+    last = ""
+    for i, line in enumerate(ahk_lines):
+        m = _AHK_TS.match(line)
+        if m:
+            day = ahk_mtime.date()
+            if m.group(1) > (ahk_mtime + timedelta(seconds=60)).strftime("%H:%M:%S"):
+                day -= timedelta(days=1)
+            last = f"{day.isoformat()} {m.group(1)}"
+            text = f"{last}     [AHK] {m.group(2)}"
+        else:
+            text = f"{last}     [AHK] {line}" if line.strip() else ""
+        if text:
+            merged.append((last, 1, i, text))
+    merged.sort(key=lambda t: (t[0], t[1], t[2]))
+    return [t[3] for t in merged][-n:]
+
+
+def _online_share_folders():
+    """{share folder: client_version} for clients heard from recently."""
+    now = datetime.now()
+    with _clients_lock:
+        return {c.get("share_folder"): c.get("client_version") for c in _clients.values()
+                if c.get("share_folder") and (now - c["last_seen"]).total_seconds() <= HEARTBEAT_STALE}
+
+
 @app.route("/api/logs/sources")
 def api_log_sources():
+    global _logs_last_viewed
+    _logs_last_viewed = time.time()
     now = time.time()
-    return jsonify({"sources": [
-        {"id": s["id"], "label": s["label"], "size": s["size"],
-         "age_sec": max(0, now - s["mtime"])}
-        for s in _log_sources()]})
+    online = _online_share_folders()
+    out = []
+    for s in _log_sources():
+        folder = s["id"][3:] if s["id"].startswith("pc:") else None
+        out.append({"id": s["id"], "label": s["label"], "size": s["size"],
+                    "age_sec": max(0, now - s["mtime"]),
+                    "online": folder in online if folder else None,
+                    "client_version": online.get(folder) if folder else None})
+    return jsonify({"sources": out, "fast_mirror": logs_page_watched()})
+
+
+@app.route("/api/logs/redeploy", methods=["POST"])
+def api_log_redeploy():
+    """Ask one PC's CTS_Client to open any missing programs and restart its
+    AHK script if needed. Delivered with that PC's next heartbeat reply."""
+    sid = (request.json or {}).get("source", "")
+    folder = sid[3:] if sid.startswith("pc:") else ""
+    if folder not in _online_share_folders():
+        return jsonify({"error": "That PC's CTS_Client isn't online"}), 400
+    with _redeploy_lock:
+        _redeploy_requests[folder] = time.time()
+    log.info(f"Re-deploy requested for {folder}")
+    return jsonify({"ok": True})
 
 
 @app.route("/api/logs/tail")
@@ -3720,6 +3817,10 @@ def api_log_tail():
         lines = _tail_lines(src["path"], n)
     except OSError as e:
         return jsonify({"error": f"Could not read log: {e}"}), 500
+    if sid.startswith("pc:"):
+        ahk_path = os.path.join(os.path.dirname(src["path"]), AHK_LOG_NAME)
+        if os.path.isfile(ahk_path):
+            lines = _merge_pc_logs(lines, ahk_path, n)
     return jsonify({"source": sid, "label": src["label"], "lines": lines,
                     "age_sec": max(0, time.time() - src["mtime"])})
 
@@ -4170,7 +4271,15 @@ def api_heartbeat():
             "install_dir":    data.get("install_dir"),
             "install_ok":     data.get("install_ok"),
         }
-    return jsonify({"ok": True})
+    reply = {"ok": True, "log_mirror_fast": logs_page_watched()}
+    folder = data.get("share_folder")
+    if folder:
+        with _redeploy_lock:
+            requested = _redeploy_requests.pop(folder, None)
+        if requested and time.time() - requested <= 300:   # stale requests are dropped
+            reply["redeploy"] = True
+            log.info(f"Re-deploy sent to {machine_id} ({folder})")
+    return jsonify(reply)
 
 
 # ---------------------------------------------------------------------------
