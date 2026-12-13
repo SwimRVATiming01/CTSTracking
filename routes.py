@@ -132,8 +132,15 @@ DASHBOARD_HTML = """
     .logs-status { color: #888; }
     .logs-note { color: #555; font-size: 11px; margin-bottom: 6px; }
     .logs-body { background: #0b0b14; border: 1px solid #222; padding: 8px; margin: 0;
-                 height: calc(100vh - 230px); overflow: auto; font-size: 11px; line-height: 1.35;
+                 height: calc(100vh - 270px); overflow: auto; font-size: 11px; line-height: 1.35;
                  white-space: pre-wrap; word-break: break-all; color: #bbb; }
+    .logs-panes { display: flex; gap: 6px; }
+    .logs-pane { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; }
+    .logs-pane-head { font-size: 11px; color: #a0c4ff; padding: 3px 6px; background: #16213e;
+                      border: 1px solid #222; border-bottom: none; white-space: nowrap;
+                      overflow: hidden; text-overflow: ellipsis; }
+    .logs-pane-head.stale { color: #666; }
+    .logs-pane-head .age { color: #888; margin-left: 6px; }
     .logs-body .ln-warn { color: #ffb347; }
     .logs-body .ln-err { color: #ff6b6b; font-weight: bold; }
     /* NAV */
@@ -1056,12 +1063,17 @@ DASHBOARD_HTML = """
 <!-- Logs View (server + timing PC client logs) -->
 <div class="container" id="logs-view" style="display:none">
   <div style="padding:10px 14px;">
+    <div class="logs-controls" style="margin-bottom:8px;">
+      <span>Layout:</span>
+      <button class="logs-tab" id="logs-layout-tabs" onclick="setLogsLayout('tabs')">Tabs</button>
+      <button class="logs-tab" id="logs-layout-side" onclick="setLogsLayout('side')">Side by side</button>
+    </div>
     <div id="logs-tabs" class="logs-tabs"></div>
     <div class="logs-controls">
       <label><input type="checkbox" id="logs-problems" onchange="renderLogLines()"> Warnings/errors only</label>
       <input type="text" id="logs-filter" placeholder="Filter text..." oninput="renderLogLines()">
       <label>Lines
-        <select id="logs-lines" onchange="loadLogTail()">
+        <select id="logs-lines" onchange="loadLogTails()">
           <option>200</option><option selected>500</option><option>1000</option><option>2000</option>
         </select></label>
       <label><input type="checkbox" id="logs-auto" checked onchange="scheduleLogsRefresh()"> Auto-refresh (30s)</label>
@@ -1070,7 +1082,7 @@ DASHBOARD_HTML = """
       <span id="logs-status" class="logs-status"></span>
     </div>
     <div class="logs-note">PC logs are copied to the share by CTS_Client every 5 minutes, so they can be up to 5 minutes behind.</div>
-    <pre id="logs-body" class="logs-body"></pre>
+    <div id="logs-panes" class="logs-panes"></div>
   </div>
 </div>
 
@@ -1275,7 +1287,8 @@ function setView(v) {
 // ---------------------------------------------------------------------------
 // LOGS PAGE
 // ---------------------------------------------------------------------------
-let logsSource = null, logsLines = [], logsTimer = null;
+let logsSource = null, logsSources = [], logsData = {}, logsTimer = null;
+let logsLayout = localStorage.getItem('logsLayout') || 'tabs';
 const LOGS_STALE_SEC = 30 * 60, LOGS_OLD_SEC = 7 * 86400;
 
 function logsAgeText(sec) {
@@ -1286,22 +1299,38 @@ function logsAgeText(sec) {
 }
 
 function logsEsc(s) {
-  return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+function setLogsLayout(mode) {
+  logsLayout = mode;
+  localStorage.setItem('logsLayout', mode);
+  document.getElementById('logs-panes').innerHTML = '';
+  loadLogs();
+}
+
+function logsVisibleIds() {
+  if (logsLayout === 'side') return logsSources.map(s => s.id);
+  return logsSource ? [logsSource] : [];
 }
 
 async function loadLogs() {
+  document.getElementById('logs-layout-tabs').classList.toggle('active', logsLayout === 'tabs');
+  document.getElementById('logs-layout-side').classList.toggle('active', logsLayout === 'side');
   try {
     const r = await fetch('/api/logs/sources');
     const data = await r.json();
     const showOld = document.getElementById('logs-show-old').checked;
-    const srcs = (data.sources || []).filter(s => showOld || s.id === 'server' || s.age_sec < LOGS_OLD_SEC);
-    if (!srcs.some(s => s.id === logsSource)) logsSource = srcs.length ? srcs[0].id : null;
-    document.getElementById('logs-tabs').innerHTML = srcs.map(s => {
+    logsSources = (data.sources || []).filter(s => showOld || s.id === 'server' || s.age_sec < LOGS_OLD_SEC);
+    if (!logsSources.some(s => s.id === logsSource)) logsSource = logsSources.length ? logsSources[0].id : null;
+    const tabs = document.getElementById('logs-tabs');
+    tabs.style.display = logsLayout === 'tabs' ? '' : 'none';
+    tabs.innerHTML = logsSources.map(s => {
       const cls = 'logs-tab' + (s.id === logsSource ? ' active' : '') + (s.age_sec > LOGS_STALE_SEC ? ' stale' : '');
-      return '<button class="' + cls + '" onclick="selectLogSource(\\'' + s.id + '\\')">' + logsEsc(s.label) +
-             '<span class="age">' + logsAgeText(s.age_sec) + ' ago</span></button>';
+      return '<button class="' + cls + '" data-id="' + logsEsc(s.id) + '" onclick="selectLogSource(this.dataset.id)">' +
+             logsEsc(s.label) + '<span class="age">' + logsAgeText(s.age_sec) + ' ago</span></button>';
     }).join('');
-    await loadLogTail();
+    await loadLogTails();
   } catch (e) {
     document.getElementById('logs-status').textContent = 'Could not load log list: ' + e;
   }
@@ -1310,46 +1339,60 @@ async function loadLogs() {
 
 function selectLogSource(id) {
   logsSource = id;
-  document.getElementById('logs-body').dataset.loaded = '';
-  document.querySelectorAll('#logs-tabs .logs-tab').forEach(b =>
-    b.classList.toggle('active', b.getAttribute('onclick').indexOf("'" + id + "'") >= 0));
-  loadLogTail();
+  document.querySelectorAll('#logs-tabs .logs-tab').forEach(b => b.classList.toggle('active', b.dataset.id === id));
+  document.getElementById('logs-panes').innerHTML = '';
+  loadLogTails();
 }
 
-async function loadLogTail() {
+async function loadLogTails() {
   const status = document.getElementById('logs-status');
-  if (!logsSource) { logsLines = []; renderLogLines(); status.textContent = 'No logs found'; return; }
+  const ids = logsVisibleIds();
+  if (!ids.length) { status.textContent = 'No logs found'; renderLogLines(); return; }
   const n = document.getElementById('logs-lines').value;
-  try {
-    const r = await fetch('/api/logs/tail?source=' + encodeURIComponent(logsSource) + '&lines=' + n);
-    const data = await r.json();
-    if (data.error) { status.textContent = data.error; return; }
-    logsLines = data.lines || [];
-    status.textContent = data.label + ' — file updated ' + logsAgeText(data.age_sec) +
-                         ' ago, checked ' + new Date().toLocaleTimeString();
-    renderLogLines();
-  } catch (e) {
-    status.textContent = 'Could not load log: ' + e;
-  }
+  await Promise.all(ids.map(async id => {
+    try {
+      const r = await fetch('/api/logs/tail?source=' + encodeURIComponent(id) + '&lines=' + n);
+      const d = await r.json();
+      logsData[id] = d.error ? {label: id, lines: ['ERROR ' + d.error], age_sec: null}
+                             : {label: d.label, lines: d.lines || [], age_sec: d.age_sec};
+    } catch (e) {
+      logsData[id] = {label: id, lines: ['ERROR could not load log: ' + e], age_sec: null};
+    }
+  }));
+  status.textContent = 'Checked ' + new Date().toLocaleTimeString();
+  renderLogLines();
 }
 
 function renderLogLines() {
-  const body = document.getElementById('logs-body');
-  const atBottom = body.scrollTop + body.clientHeight >= body.scrollHeight - 30;
+  const panes = document.getElementById('logs-panes');
+  const ids = logsVisibleIds();
   const problemsOnly = document.getElementById('logs-problems').checked;
   const filt = document.getElementById('logs-filter').value.toLowerCase();
-  const out = [];
-  for (const line of logsLines) {
-    const isErr = /ERROR|CRITICAL|Traceback|Exception/.test(line);
-    const isWarn = !isErr && /WARNING|WARN\\b/.test(line);
-    if (problemsOnly && !isErr && !isWarn) continue;
-    if (filt && line.toLowerCase().indexOf(filt) < 0) continue;
-    const cls = isErr ? 'ln-err' : (isWarn ? 'ln-warn' : '');
-    out.push(cls ? '<span class="' + cls + '">' + logsEsc(line) + '</span>' : logsEsc(line));
+  if (panes.dataset.ids !== ids.join('|')) {
+    panes.innerHTML = ids.map(id =>
+      '<div class="logs-pane"><div class="logs-pane-head"></div><pre class="logs-body"></pre></div>').join('');
+    panes.dataset.ids = ids.join('|');
   }
-  body.innerHTML = out.length ? out.join('<br>') : '<span style="color:#555">(no matching lines)</span>';
-  if (atBottom || !body.dataset.loaded) body.scrollTop = body.scrollHeight;
-  body.dataset.loaded = '1';
+  ids.forEach((id, k) => {
+    const pane = panes.children[k];
+    const head = pane.querySelector('.logs-pane-head'), body = pane.querySelector('.logs-body');
+    const d = logsData[id] || {label: id, lines: [], age_sec: null};
+    head.innerHTML = logsEsc(d.label) + (d.age_sec != null ? '<span class="age">updated ' + logsAgeText(d.age_sec) + ' ago</span>' : '');
+    head.classList.toggle('stale', d.age_sec != null && d.age_sec > LOGS_STALE_SEC);
+    const atBottom = body.scrollTop + body.clientHeight >= body.scrollHeight - 30;
+    const out = [];
+    for (const line of d.lines) {
+      const isErr = /ERROR|CRITICAL|Traceback|Exception/.test(line);
+      const isWarn = !isErr && /WARNING|WARN\\b/.test(line);
+      if (problemsOnly && !isErr && !isWarn) continue;
+      if (filt && line.toLowerCase().indexOf(filt) < 0) continue;
+      const cls = isErr ? 'ln-err' : (isWarn ? 'ln-warn' : '');
+      out.push(cls ? '<span class="' + cls + '">' + logsEsc(line) + '</span>' : logsEsc(line));
+    }
+    body.innerHTML = out.length ? out.join('<br>') : '<span style="color:#555">(no matching lines)</span>';
+    if (atBottom || !body.dataset.loaded) body.scrollTop = body.scrollHeight;
+    body.dataset.loaded = '1';
+  });
 }
 
 function scheduleLogsRefresh() {
