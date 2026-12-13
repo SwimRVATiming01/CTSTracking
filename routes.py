@@ -491,7 +491,9 @@ DASHBOARD_HTML = """
     <div class="title-block">
       <h1>CTS TRACKER</h1>
       <span class="meet-name" id="meet-name">Loading...</span>
-      <div id="eta-bar"></div>
+      <!-- Whole-meet final-heat ETA hidden 2026-12-13; to return as an end-of-day ETA after
+           the session report rebuild. Inline style wins over the .show class. -->
+      <div id="eta-bar" style="display:none"></div>
     </div>
     <!-- Pool 1/2 Last/Current/Next boxes hidden 2026-12-13 (unused; current/next are
          highlighted in the table). Still filled in by loadDashboard -- remove the
