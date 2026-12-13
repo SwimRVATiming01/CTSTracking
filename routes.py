@@ -526,10 +526,9 @@ DASHBOARD_HTML = """
           <button class="view-btn" id="btn-logs"     onclick="setView('logs')">Logs</button>
           <button class="view-btn" id="btn-reorder"  onclick="setView('reorder')">Reorder</button>
           <button class="view-btn" id="btn-trends"   onclick="setView('trends')">Trends</button>
-          <div class="more-sep"></div>
-          <button class="view-btn" id="btn-restart"  onclick="restartServer()">Restart Server</button>
         </div>
       </div>
+      <button class="view-btn" id="btn-restart" onclick="restartServer()">Restart Server</button>
     </nav>
   </header>
 </div>
