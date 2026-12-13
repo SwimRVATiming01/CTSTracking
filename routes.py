@@ -109,7 +109,7 @@ DASHBOARD_HTML = """
     /* SwimRVA logo as a faint watermark behind the title + meet name */
     .title-block::before { content: ""; position: absolute; inset: 0; z-index: 0; pointer-events: none;
                            background: url(/static/swimrva_logo.png) no-repeat center / contain;
-                           opacity: 1; }
+                           opacity: 0.25; }
     .title-block > * { position: relative; z-index: 1; }
     .meet-name { color: #a0c4ff; font-size: 12px; }
     .version-tag { color: #666; font-size: 10px; }
