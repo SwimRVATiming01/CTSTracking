@@ -3360,9 +3360,19 @@ def api_dashboard():
     rows = get_race_dashboard(meet["meet_id"], session,
                               include_hidden=request.args.get("include_hidden") == "1")
 
-    # Apply Companion current heat overrides if set
+    # Apply Companion current heat overrides if set -- but not for a pool whose
+    # own Companion is configured and unreachable: posts for that pool then come
+    # from elsewhere (e.g. the streaming Companion) and aren't a heat being swum.
     companion_p1 = companion_state.get_raw(1)
     companion_p2 = companion_state.get_raw(2)
+    try:
+        peers = companion_peers.get_status().get("peers", {})
+        if peers.get("pool1", {}).get("configured") and peers["pool1"].get("reachable") is False:
+            companion_p1 = None
+        if peers.get("pool2", {}).get("configured") and peers["pool2"].get("reachable") is False:
+            companion_p2 = None
+    except Exception as e:
+        log.debug(f"Companion peer status unavailable: {e}")
     if companion_p1 or companion_p2:
         for row in rows:
             row["is_current_p1"] = False

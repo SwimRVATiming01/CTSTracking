@@ -1218,9 +1218,25 @@ def resolve_heat_row(event_id, heat, rows):
     )
     if not event_rows:
         return None
-    for r in event_rows:
-        if str(r.get("heat")) == ch:
-            return r
+    same = [r for r in event_rows if str(r.get("heat")) == ch]
+    if len(same) == 1:
+        return same[0]
+    if same:
+        # The same heat number in two sessions (prelims + finals, or a timed
+        # final split across sessions): take the one scheduled closest to now.
+        # Rows with no time ("Swimming with Finals" placeholders) come last.
+        now = datetime.now()
+        now_min = now.hour * 60 + now.minute
+
+        def distance(r):
+            t = r.get("effective_start") or r.get("override_start") or \
+                r.get("session_report_start") or r.get("projected_start")
+            try:
+                h, m = str(t).split(":")[:2]
+                return abs(int(h) * 60 + int(m) - now_min)
+            except (ValueError, AttributeError):
+                return 10 ** 6
+        return min(same, key=distance)   # min keeps the first on a tie
     if re.match(r'^[A-Za-z]$', ch):
         pos = ord(ch.upper()) - ord('A')   # A->0, B->1, C->2
         idx = len(event_rows) - 1 - pos
