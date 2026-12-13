@@ -164,7 +164,7 @@ DASHBOARD_HTML = """
     /* One look for every page button; the active page is solid. Restart Server keeps its red (#btn-restart). */
     header nav.header-nav .view-btn { background: #0f3460; color: #a0c4ff; }
     header nav.header-nav .view-btn:hover { background: #1a4a80; }
-    header nav.header-nav .view-btn.active { background: #6bff6b; color: #0d1117; }
+    header nav.header-nav .view-btn.active { background: #4caf6a; color: #0d1117; }
     .more-wrap { position: relative; }
     .more-menu { display: none; position: absolute; right: 0; top: 100%; margin-top: 4px; z-index: 100;
                  background: #16213e; border: 1px solid #0f3460; border-radius: 4px; padding: 6px;
@@ -172,8 +172,8 @@ DASHBOARD_HTML = """
     .more-menu.open { display: flex; }
     .more-menu .view-btn { text-align: left; }
     .more-sep { border-top: 1px solid #0f3460; margin: 2px 0; }
-    #eta-bar { font-size: 11px; display: none; margin-right: 8px; }
-    #eta-bar.show { display: inline; }
+    #eta-bar { font-size: 11px; display: none; }
+    #eta-bar.show { display: block; }
     .view-btn { border: none; padding: 3px 9px; border-radius: 4px; cursor: pointer;
                 font-family: monospace; font-size: 11px; margin-left: auto; }
     .sched-toggle-btn { border: none; padding: 3px 9px; border-radius: 4px; cursor: pointer;
@@ -491,6 +491,7 @@ DASHBOARD_HTML = """
     <div class="title-block">
       <h1>CTS TRACKER</h1>
       <span class="meet-name" id="meet-name">Loading...</span>
+      <div id="eta-bar"></div>
     </div>
     <!-- Pool 1/2 Last/Current/Next boxes hidden 2026-12-13 (unused; current/next are
          highlighted in the table). Still filled in by loadDashboard -- remove the
@@ -510,7 +511,6 @@ DASHBOARD_HTML = """
       </div>
     </div>
     <nav class="header-nav">
-      <div id="eta-bar"></div>
       <button class="view-btn" id="btn-schedule" onclick="setView('schedule')">Schedule</button>
       <button class="view-btn" id="btn-checklist" onclick="setView('checklist')">Checklist</button>
       <button class="view-btn" id="btn-peripherals" onclick="setView('peripherals')">Peripherals</button>
