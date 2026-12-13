@@ -161,9 +161,11 @@ DASHBOARD_HTML = """
     header nav.header-nav { background: none; border: none; padding: 0; margin-left: auto;
                             flex-wrap: wrap; justify-content: flex-end; }
     header nav.header-nav .view-btn { margin-left: 0; }
+    /* One look for every page button; the active page is solid. Restart Server keeps its red (#btn-restart). */
+    header nav.header-nav .view-btn { background: #0f3460; color: #a0c4ff; }
+    header nav.header-nav .view-btn:hover { background: #1a4a80; }
+    header nav.header-nav .view-btn.active { background: #a0c4ff; color: #0d1117; }
     .more-wrap { position: relative; }
-    #btn-more { background: #0f3460; color: #a0c4ff; }
-    #btn-more.active { background: #a0c4ff; color: #0d1117; }
     .more-menu { display: none; position: absolute; right: 0; top: 100%; margin-top: 4px; z-index: 100;
                  background: #16213e; border: 1px solid #0f3460; border-radius: 4px; padding: 6px;
                  flex-direction: column; gap: 4px; min-width: 160px; box-shadow: 0 4px 12px rgba(0,0,0,.5); }
@@ -177,14 +179,6 @@ DASHBOARD_HTML = """
     .sched-toggle-btn { border: none; padding: 3px 9px; border-radius: 4px; cursor: pointer;
                 font-family: monospace; font-size: 11px; background: #0f3460; color: #a0c4ff; }
     .sched-toggle-btn.off { background: #2a2a2a; color: #666; }
-    #btn-schedule { background: #1a3a1a; color: #6bff6b; }
-    #btn-schedule.active { background: #6bff6b; color: #0d1117; }
-    #btn-log { background: #0f3460; color: #a0c4ff; }
-    #btn-log.active { background: #a0c4ff; color: #0d1117; }
-    #btn-reorder { background: #0f3460; color: #a0c4ff; }
-    #btn-reorder.active { background: #a0c4ff; color: #0d1117; }
-    #btn-settings { background: #0f3460; color: #a0c4ff; }
-    #btn-settings.active { background: #a0c4ff; color: #0d1117; }
     #btn-restart { background: #3a1a1a; color: #ff6b6b; margin-left: 0; }
     #btn-restart:hover { background: #ff6b6b; color: #0d1117; }
 
@@ -267,14 +261,8 @@ DASHBOARD_HTML = """
     .badge-gray   { background:#2a2a2a; color:#888; }
 
     /* History view */
-    #btn-history { background: #0f3460; color: #a0c4ff; }
-    #btn-history.active { background: #a0c4ff; color: #0d1117; }
 
     /* Trends view */
-    #btn-trends { background: #0f3460; color: #a0c4ff; }
-    #btn-trends.active { background: #a0c4ff; color: #0d1117; }
-    #btn-harvested { background: #3a2a1a; color: #ffc06b; }
-    #btn-harvested.active { background: #ffc06b; color: #0d1117; }
     .trends-table { border-collapse: collapse; }
     .trends-table th { background: #0f3460; color: #a0c4ff; padding: 5px 7px; text-align: center;
                        font-size: 10px; white-space: nowrap; position: sticky; top: 0; z-index: 10; }
@@ -329,8 +317,6 @@ DASHBOARD_HTML = """
     .modal-form input:focus { outline:1px solid #a0c4ff; }
 
     /* Checklist View */
-    #btn-checklist { background:#1a3a2a; color:#6bffb0; }
-    #btn-checklist.active { background:#6bffb0; color:#0d1117; }
     .checklist-table { border-collapse:collapse; width:100%; margin-bottom:20px; }
     .checklist-table th { background:#0f3460; color:#a0c4ff; padding:6px 10px;
                         text-align:left; font-size:10px; white-space:nowrap; }
@@ -365,8 +351,6 @@ DASHBOARD_HTML = """
     .checklist-note-del:hover { color:#ff9b9b; }
 
     /* Peripherals View (OBS + Dolphin5) */
-    #btn-peripherals { background:#1a1a3a; color:#c0a0ff; margin-left:0; }
-    #btn-peripherals.active { background:#c0a0ff; color:#0d1117; }
     #peripherals-view { padding:14px; display:flex; flex-direction:column; gap:12px; }
     .peripherals-group-title { font-size:13px; font-weight:bold; color:#fff; letter-spacing:1px; text-transform:uppercase;
                                 margin:6px 0 -4px; }
