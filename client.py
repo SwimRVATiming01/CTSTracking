@@ -63,7 +63,7 @@ except ImportError:
 
 # Bump on every rebuild of dist/CTS_Client.exe. CTSTracking reads this line
 # from its own copy of client.py and flags machines reporting anything else.
-CLIENT_VERSION = "2.4.0"
+CLIENT_VERSION = "2.4.1"
 
 # Where the .exe must be deployed on every machine. Running it from Google
 # Drive (or anything synced) breaks updates -- the running .exe is locked --
@@ -638,7 +638,9 @@ def _watch_folder_when_present(observer, handler, path, label):
         while True:
             if os.path.isdir(path):
                 try:
-                    observer.schedule(handler, path, recursive=False)
+                    # recursive: Dolphin5 may save races in C:\CTSDolphin itself
+                    # or in a subfolder such as C:\CTSDolphin\Races (2.4.1+)
+                    observer.schedule(handler, path, recursive=True)
                     log.info(f"Watching {label}: {path}")
                     return
                 except Exception as e:
