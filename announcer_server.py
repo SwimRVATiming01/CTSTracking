@@ -23,6 +23,7 @@ straight to the helper so the music never depends on this server.
 
 import json
 import logging
+import os
 import re
 import threading
 import time
@@ -34,6 +35,12 @@ import database
 log = logging.getLogger("cts_tracker")
 
 HELPER_STALE_SECONDS = 30   # no heartbeat for this long -> helper offline
+MUSIC_SILENT_WARN_SECONDS = 180   # banner: music silent this long (a reset break is ~1-2 min)
+ERROR_SHOW_SECONDS = 600          # banner: helper's last error stays this long
+# The helper's log lines arrive with each heartbeat and are kept here, for
+# the Logs page ("PA announcer" tab). Rolled to .1 past this size.
+HELPER_LOG_FILE = os.path.join(config.DATA_DIR, "announcer_helper.log")
+HELPER_LOG_MAX_BYTES = 5_000_000
 
 _lock = threading.Lock()
 _helper = None              # last heartbeat: {"ip", "last_seen", ...status}
@@ -112,6 +119,11 @@ VOICE_LIMITS = {
     "event_pause": (0.0, 3.0),
     "speech_volume": (0.0, 1.0),
 }
+# Text voice settings (helper 0.4.0+): engine piper|kokoro, Kokoro voice name.
+VOICE_TEXT = {
+    "engine": lambda v: v if v in ("piper", "kokoro") else None,
+    "kokoro_voice": lambda v: v if v.replace("_", "").isalnum() and len(v) < 40 else None,
+}
 
 
 def voice_settings():
@@ -121,7 +133,13 @@ def voice_settings():
             if not conn.execute("SELECT 1 FROM sqlite_master WHERE name='announcer_settings'").fetchone():
                 return None
             rows = conn.execute("SELECT key, value FROM announcer_settings WHERE key LIKE 'voice_%'").fetchall()
-        v = {r["key"][6:]: float(r["value"]) for r in rows if r["key"][6:] in VOICE_LIMITS}
+        v = {}
+        for r in rows:
+            k = r["key"][6:]
+            if k in VOICE_LIMITS:
+                v[k] = float(r["value"])
+            elif k in VOICE_TEXT:
+                v[k] = r["value"]
         return v or None
     except Exception:
         return None
@@ -141,6 +159,13 @@ def set_voice_settings(values):
         if not lo <= v <= hi:
             return {"ok": False, "error": f"{k} must be between {lo:g} and {hi:g}"}
         clean[k] = round(v, 2)
+    for k, check in VOICE_TEXT.items():
+        raw = str(values.get(k) or "").strip().lower()
+        if not raw:
+            continue
+        if not check(raw):
+            return {"ok": False, "error": f"{k} {raw!r} is not valid"}
+        clean[k] = raw
     if not clean:
         return {"ok": False, "error": "nothing to save"}
     with database.get_write_conn() as conn:
@@ -174,8 +199,55 @@ def music_up():
 
 def record_heartbeat(ip, data):
     global _helper
+    data = dict(data or {})
+    lines = data.pop("log", None) or []
     with _lock:
-        _helper = dict(data or {}, ip=ip, last_seen=time.time())
+        _helper = dict(data, ip=ip, last_seen=time.time())
+    if lines:
+        _append_helper_log(lines)
+
+
+def _append_helper_log(lines):
+    """Keep the helper's log lines for the Logs page. Never raises."""
+    try:
+        if os.path.exists(HELPER_LOG_FILE) and os.path.getsize(HELPER_LOG_FILE) > HELPER_LOG_MAX_BYTES:
+            os.replace(HELPER_LOG_FILE, HELPER_LOG_FILE + ".1")
+        with open(HELPER_LOG_FILE, "a", encoding="utf-8") as f:
+            for line in lines:
+                f.write(str(line).rstrip("\n") + "\n")
+    except Exception as e:
+        log.debug(f"Announcer helper log not saved: {e}")
+
+
+def problems():
+    """What the dashboard banner should show: [{"level": "error"|"warn",
+    "text", "action"?}]. Empty when all is well, or when the announcer and
+    the reset duck are both switched off (nothing is relying on the helper)."""
+    out = []
+    if not _enabled and not reset_duck_enabled():
+        return out
+    h = helper_status()
+    if not h.get("last_seen"):
+        if _enabled:
+            out.append({"level": "warn", "text": "PA announcer helper has not checked in since the server started"})
+        return out
+    if not h["online"]:
+        out.append({"level": "error", "text": f"PA announcer helper offline: last heard "
+                    f"{int(h['seconds_since_heard'] // 60)} min {int(h['seconds_since_heard'] % 60)} s ago"
+                    f" ({h.get('machine') or h.get('ip')})"})
+        return out
+    if _enabled and not h.get("voice_loaded"):
+        out.append({"level": "error", "text": f"PA announcer voice not loaded: {h.get('voice_error') or 'still loading'}"})
+    age = h.get("last_error_age")
+    if h.get("last_error") and age is not None and age < ERROR_SHOW_SECONDS:
+        out.append({"level": "warn", "text": f"PA announcer at {h.get('last_error_at')}: {h['last_error']}"})
+    silent = h.get("music_silent_seconds")
+    if silent is not None and silent > MUSIC_SILENT_WARN_SECONDS and not h.get("speaking"):
+        out.append({"level": "warn", "text": f"Music has been silent for {int(silent // 60)} min",
+                    "action": "music_up"})
+    if h.get("volume_error"):
+        out.append({"level": "warn", "text": f"PA announcer music control error: {h['volume_error']}"})
+    return out
 
 
 def helper_status():
@@ -351,6 +423,8 @@ def on_reset(meet_id, pool, raw_heat, event_id, heat, source="Reset"):
         if nxt:
             _save_lock(**info, event_id=str(nxt["event_id"]), heat=str(nxt["heat"]),
                        reason=f"set by {source}")
+            after = _announce_next(nxt, rows)
+            _prepare_async(meet_id, [nxt] + ([after] if after else []))
             log.info(f"Announcer lock ({source}): current E{event_id} H{heat} -> "
                      f"next is E{nxt['event_id']} H{nxt['heat']}")
         else:
@@ -362,6 +436,33 @@ def on_reset(meet_id, pool, raw_heat, event_id, heat, source="Reset"):
             _save_lock(meet_id=meet_id, pool=pool, reason=f"error: {e}")
         except Exception:
             pass
+
+
+def _prepare_async(meet_id, rows):
+    """Ask the helper to make these heats' lines now (during the race), so
+    Announce plays a ready-made file -- Kokoro takes ~2 s for an event line.
+    Background thread: a Reset or race-clock request never waits on it.
+    A wrong guess costs nothing (the file is just kept)."""
+    if not _enabled or not helper_status()["online"]:
+        return
+    texts = []
+    for r in rows:
+        try:
+            d = describe(meet_id, r["event_id"], r["heat"])
+            if d.get("text"):
+                texts.append(d["text"])
+        except Exception:
+            pass
+
+    def run():
+        for t in texts:
+            try:
+                _send("/prepare", text=t)
+            except Exception as e:
+                log.debug(f"Announcer prepare not sent ({e})")
+                return
+    if texts:
+        threading.Thread(target=run, daemon=True, name="announcer-prepare").start()
 
 
 def refresh_from_clock(pool=1):
@@ -448,6 +549,7 @@ def manual_lock(event_id, heat):
     if c["ok"]:
         _save_lock(meet_id=c["meet_id"], pool=1, event_id=c["event"], heat=c["heat"],
                    reason="set manually")
+        _prepare_async(c["meet_id"], [{"event_id": c["event"], "heat": c["heat"]}])
         log.info(f"Announcer lock (manual): E{c['event']} H{c['heat']}"
                  + (f" ({', '.join(c['warnings'])})" if c["warnings"] else ""))
     return c

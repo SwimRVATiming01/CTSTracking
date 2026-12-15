@@ -99,6 +99,12 @@ DASHBOARD_HTML = """
     #pool-mismatch-banner { display: none; background: #8b1a1a; color: #fff; padding: 6px 14px;
                             font-size: 13px; border-bottom: 2px solid #e94560; }
     #pool-mismatch-banner.show { display: block; }
+    #announcer-banner { display: none; background: #5a3a00; color: #ffe3a3; padding: 5px 14px;
+                        font-size: 13px; border-bottom: 2px solid #c88a00; }
+    #announcer-banner.show { display: block; }
+    #announcer-banner.error { background: #6b1414; color: #fff; border-bottom-color: #e94560; }
+    #announcer-banner button { margin-left: 10px; font-family: monospace; font-size: 11px; padding: 1px 8px;
+                               border: none; border-radius: 3px; cursor: pointer; background: #2a2a2a; color: #ddd; }
 
     header { background: #16213e; padding: 8px 14px; display: flex; align-items: center;
              gap: 12px; border-bottom: 2px solid #0f3460; flex-wrap: wrap; }
@@ -487,6 +493,7 @@ DASHBOARD_HTML = """
 <!-- Sticky top: header + ETA bar + nav -->
 <div id="sticky-top">
   <div id="pool-mismatch-banner"></div>
+  <div id="announcer-banner"></div>
   <header>
     <div class="title-block">
       <h1>CTS TRACKER</h1>
@@ -1037,6 +1044,13 @@ DASHBOARD_HTML = """
     </div>
     <div class="obs-panel">
       <div class="obs-panel-title">Voice</div>
+      <div class="obs-row"><label>Engine</label>
+        <select id="ann-v-engine" class="obs-input">
+          <option value="piper">Piper (fast)</option>
+          <option value="kokoro">Kokoro (more natural)</option>
+        </select></div>
+      <div class="obs-row"><label>Kokoro voice</label>
+        <select id="ann-v-kokoro_voice" class="obs-input"></select></div>
       <div class="obs-row"><label>Event speed</label><input id="ann-v-event_speed" class="obs-input obs-input-sm" type="number" step="0.05" min="0.5" max="2"></div>
       <div class="obs-row"><label>Event pause (s)</label><input id="ann-v-event_pause" class="obs-input obs-input-sm" type="number" step="0.05" min="0" max="3"></div>
       <div class="obs-row"><label>Heat speed</label><input id="ann-v-heat_speed" class="obs-input obs-input-sm" type="number" step="0.05" min="0.5" max="2"></div>
@@ -1047,7 +1061,8 @@ DASHBOARD_HTML = """
         <button class="obs-btn" onclick="annVoiceFill(true)">Undo edits</button>
       </div>
       <div class="ann-help">Speed: 1.0 = normal, higher = faster (0.5&ndash;2). Pause: silence between the parts of an event line.
-        Volume: 0&ndash;1, the voice only (not the music).<br>Save: the helper uses them from its next announcement, no restart.
+        Volume: 0&ndash;1, the voice only (not the music).<br>Kokoro voices: af_/am_ = US female/male, bf_/bm_ = UK.
+        If Kokoro fails, that line is made with Piper (shown on the dashboard).<br>Save: the helper uses them from its next announcement, no restart.
         Saved here, they replace its announcer.ini.<br>Test voice: says a sample event line and heat line over the PA.</div>
       <div class="ann-help" id="ann-v-src"></div>
       <div class="obs-msg" id="ann-v-msg"></div>
@@ -1058,7 +1073,11 @@ DASHBOARD_HTML = """
       <div class="obs-row"><label>PC</label><span id="ann-pc" style="font-size:12px;color:#e0e0e0;">&#8212;</span></div>
       <div class="obs-row"><label>Voice</label><span id="ann-voice" style="font-size:12px;color:#e0e0e0;">&#8212;</span></div>
       <div class="obs-row"><label>Music</label><span id="ann-music" style="font-size:12px;color:#e0e0e0;">&#8212;</span></div>
+      <div class="obs-row"><label>State</label><span id="ann-state" style="font-size:12px;color:#e0e0e0;">&#8212;</span></div>
+      <div class="obs-row"><label>Engine</label><span id="ann-engine" style="font-size:12px;color:#e0e0e0;">&#8212;</span></div>
       <div class="obs-row"><label>Last spoken</label><span id="ann-spoken" style="font-size:12px;color:#e0e0e0;">&#8212;</span></div>
+      <div class="obs-row"><label>Last problem</label><span id="ann-problem" style="font-size:12px;color:#ffb36b;">&#8212;</span></div>
+      <div class="ann-help">Its log: Logs page, "PA announcer helper" tab.</div>
     </div>
     <div class="obs-panel">
       <div class="obs-panel-title">Next announcement</div>
@@ -3040,7 +3059,20 @@ function loadAnnouncerStatus() {
           (h.reset_duck_enabled === false ? ', reset duck OFF on helper' : '');
       }
       _annSet('ann-music', music);
-      _annSet('ann-spoken', h.last_spoken ? h.last_spoken.at + '  ' + h.last_spoken.text : '—');
+      _annSet('ann-spoken', h.last_spoken ? h.last_spoken.at + '  ' + h.last_spoken.text +
+        (h.last_spoken.engine ? '  (' + h.last_spoken.engine + ')' : '') : '—');
+      _annSet('ann-state', !h.online ? '—' : h.speaking ? 'Speaking' :
+        h.in_reset_break ? 'Reset break (music down)' : 'Idle');
+      let eng = '—';
+      if (h.online && h.helper_version >= '0.4.0') {
+        eng = 'Using ' + h.engine_in_use + (h.engine_in_use === 'kokoro' ? ' ' + h.kokoro_voice : '');
+        if (h.engine === 'kokoro' && h.engine_in_use !== 'kokoro')
+          eng += h.kokoro_loading ? ' (Kokoro loading...)' : ' (Kokoro not available: ' + (h.kokoro_error || '?') + ')';
+        eng += ', ' + (h.prepared || 0) + ' line(s) made ahead';
+      } else if (h.online) eng = 'Piper (helper v' + h.helper_version + ': update to 0.4.0 for Kokoro)';
+      _annSet('ann-engine', eng);
+      _annSet('ann-problem', h.last_error ? h.last_error_at + '  ' + h.last_error : '—');
+      annKokoroVoices(h.kokoro_voices || []);
       _annSet('ann-label', d.label || '—');
       const L = d.lock;
       annLastLock = L;
@@ -3091,7 +3123,17 @@ function annMusicUp() {
     .then(d => _annSet('ann-msg', d.ok ? 'Music up sent' : 'Failed: ' + d.error));
 }
 
-const ANN_VOICE_KEYS = ['event_speed', 'event_pause', 'heat_speed', 'speech_volume'];
+const ANN_VOICE_KEYS = ['event_speed', 'event_pause', 'heat_speed', 'speech_volume', 'engine', 'kokoro_voice'];
+
+// Kokoro voice list comes from the helper (only the voices it actually has).
+function annKokoroVoices(list) {
+  const sel = document.getElementById('ann-v-kokoro_voice');
+  const have = Array.from(sel.options).map(o => o.value).join(',');
+  if (!list.length || have === list.join(',') || document.activeElement === sel) return;
+  const cur = sel.value;
+  sel.innerHTML = list.map(v => '<option value="' + v + '">' + v + '</option>').join('');
+  if (cur) sel.value = cur;
+}
 let annVoiceHelper = null, annVoiceSaved = null, annVoiceEdited = false;
 
 // Boxes show what's saved here, else what the helper reports it is using.
@@ -3103,7 +3145,11 @@ function annVoiceFill(force) {
   ANN_VOICE_KEYS.forEach(k => {
     let v = annVoiceSaved && annVoiceSaved[k] != null ? annVoiceSaved[k] : h[k];
     if (v == null && k === 'heat_speed') v = h.speech_speed;   // helper before 0.3.0
-    document.getElementById('ann-v-' + k).value = v == null ? '' : v;
+    if (v == null && k === 'engine') v = 'piper';
+    const box = document.getElementById('ann-v-' + k);
+    if (k === 'kokoro_voice' && v && !Array.from(box.options).some(o => o.value === v))
+      box.insertAdjacentHTML('beforeend', '<option value="' + v + '">' + v + '</option>');
+    box.value = v == null ? '' : v;
   });
   let src = annVoiceSaved ? 'Using the values saved here.' : 'Nothing saved here yet: showing the values from announcer.ini on the helper PC.';
   if (annVoiceHelper && annVoiceHelper.helper_version && annVoiceHelper.helper_version < '0.3.0')
@@ -3114,6 +3160,7 @@ function annVoiceFill(force) {
 }
 
 document.addEventListener('input', e => { if (e.target.id && e.target.id.startsWith('ann-v-')) annVoiceEdited = true; });
+document.addEventListener('change', e => { if (e.target.id && e.target.id.startsWith('ann-v-')) annVoiceEdited = true; });
 
 function annVoiceSave() {
   const body = new URLSearchParams();
@@ -3253,8 +3300,30 @@ function checkPoolMismatch() {
     .catch(() => {});
 }
 
+// PA announcer problems (helper offline, failed line, music stuck silent).
+// Hide dismisses it until the set of problems changes.
+let annBannerHiddenKey = null, annBannerKey = '';
+function checkAnnouncerProblems() {
+  fetch('/api/announcer/problems')
+    .then(r => r.json())
+    .then(data => {
+      const el = document.getElementById('announcer-banner');
+      const list = data.problems || [];
+      annBannerKey = list.map(p => p.level + p.text.replace(/[0-9]+/g, '')).join('|');
+      if (!list.length || annBannerKey === annBannerHiddenKey) { el.classList.remove('show'); return; }
+      const esc = t => String(t).replace(/[&<>]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
+      el.innerHTML = list.map(p => '\u26a0 ' + esc(p.text) +
+          (p.action === 'music_up' ? '<button onclick="annMusicUp()">Music up</button>' : '')).join(' &nbsp;|&nbsp; ') +
+        '<button onclick="annBannerHiddenKey = annBannerKey; checkAnnouncerProblems();">Hide</button>';
+      el.classList.toggle('error', list.some(p => p.level === 'error'));
+      el.classList.add('show');
+    })
+    .catch(() => {});
+}
+
 function poll() {
   checkPoolMismatch();
+  checkAnnouncerProblems();
   checkPendingSchedule();
   checkSessionReportNotice();
   if (currentView === 'schedule') loadDashboard();
@@ -3732,6 +3801,8 @@ def _log_sources():
             pass
 
     add("server", "CTSTracking server", config.LOG_FILE)
+    import announcer_server as _ann
+    add("announcer", "PA announcer helper", _ann.HELPER_LOG_FILE)
     pcs = []
     try:
         for name in os.listdir(config.WATCH_DIR):
@@ -3744,7 +3815,8 @@ def _log_sources():
         log.debug(f"Logs page: share not readable: {e}")
     for sid, label, p in pcs:
         add(sid, label, p)
-    sources[1:] = sorted(sources[1:], key=lambda s: -s["mtime"])
+    fixed = sum(1 for s in sources if s["id"] in ("server", "announcer"))
+    sources[fixed:] = sorted(sources[fixed:], key=lambda s: -s["mtime"])
     return sources
 
 
@@ -4699,7 +4771,14 @@ def api_announcer_status():
         "lock": announcer_server.get_lock(),
         "label": announcer_server.label_word(1),
         "voice": announcer_server.voice_settings(),
+        "problems": announcer_server.problems(),
     })
+
+
+@app.route("/api/announcer/problems")
+def api_announcer_problems():
+    """Dashboard banner (polled with the main view): light, no schedule work."""
+    return jsonify({"problems": announcer_server.problems()})
 
 
 @app.route("/api/announcer/voice", methods=["POST"])

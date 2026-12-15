@@ -1,6 +1,6 @@
 # PA announcer helper
 
-Runs on the PC whose sound goes to the PA (the Spotify PC). It ducks one program's volume (Spotify), speaks event and heat announcements with Piper, and checks in with CTSTracking. See the docstring at the top of `announcer_helper.py` for details.
+Runs on the PC whose sound goes to the PA (the Spotify PC). It ducks one program's volume (Spotify), speaks event and heat announcements with Piper or Kokoro, and checks in with CTSTracking (status + its log every few seconds: Peripherals > PA Announcer, the Logs page and a dashboard banner show them). See the docstring at the top of `announcer_helper.py` for details.
 
 ## Setup on a PC
 
@@ -11,6 +11,11 @@ Runs on the PC whose sound goes to the PA (the Spotify PC). It ducks one program
    pip install -r requirements.txt
    python -m piper.download_voices --data-dir voices en_US-lessac-medium
    ```
+   For Kokoro (optional, ~350 MB), download these two files into `voices\`:
+   - https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/kokoro-v1.0.onnx
+   - https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/voices-v1.0.bin
+
+   Without them the helper runs on Piper only. Choose the engine and Kokoro voice in CTSTracking (Peripherals > PA Announcer > Voice).
 4. Optional: create `announcer.ini` to change settings (defaults shown):
    ```ini
    [announcer]
@@ -28,11 +33,17 @@ Runs on the PC whose sound goes to the PA (the Spotify PC). It ducks one program
    event_speed = 0.8
    # seconds of silence between parts of an event read
    event_pause = 0.4
+   # piper | kokoro (normally chosen in CTSTracking instead)
+   engine = piper
+   kokoro_voice = af_heart
+   kokoro_model = voices\kokoro-v1.0.onnx
+   kokoro_voices = voices\voices-v1.0.bin
+   heartbeat_seconds = 5
    ```
    Comments go on their own line: a `#` after a value on the same line becomes part of the value and stops the helper from starting.
-   The four voice settings (`speech_volume`, `heat_speed`, `event_speed`, `event_pause`) are normally set in CTSTracking instead: Peripherals > PA Announcer > Voice. Once saved there they replace the .ini values, reach the helper within seconds, and need no restart. Every other .ini setting is read only at startup.
+   The voice settings (`speech_volume`, `heat_speed`, `event_speed`, `event_pause`, `engine`, `kokoro_voice`) are normally set in CTSTracking instead: Peripherals > PA Announcer > Voice. Once saved there they replace the .ini values, reach the helper within seconds, and need no restart. Every other .ini setting is read only at startup.
    On a test PC without Spotify, set `duck_app` to any program that plays sound (for example `chrome.exe` or `vlc.exe`).
-5. Run `python announcer_helper.py`. Allow it through Windows Firewall (Private networks) when asked. Each line is made the first time it is needed (about 0.1 s, while the music fades) and kept in `clips\<voice>\cache\`.
+5. Run `python announcer_helper.py`. Allow it through Windows Firewall (Private networks) when asked. Each line is made the first time it is needed and kept in `clips\<voice>\cache\` (Kokoro: `clips\kokoro_<voice>\cache\`). CTSTracking sends the locked heat and the one after it ahead of time, during the race, so Announce normally plays a ready-made file. Piper takes about 0.1 s a line, Kokoro about 2 s for an event line and 0.3 s for a heat line; if Kokoro fails, that line is made with Piper.
 
 ## Commands (Companion Generic HTTP, GET or POST)
 
