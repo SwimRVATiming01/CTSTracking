@@ -122,159 +122,373 @@ def _parse_heat_col(heat_col):
     return result
 
 
-def import_schedule(filepath, meet_id, session_override=None, append=False):
-    """
-    Parse a Meet Manager 8.0 heat sheet CSV and load it into the schedule table.
-    Re-import safe — existing manual overrides are always preserved.
-    Returns stats dict.
-    """
+def _round_class(text):
+    """'P' for a prelims heat/round, 'F' for anything else (Finals, Timed
+    Finals, Finals-S, Finals-2). Rows are matched across the two MM reports by
+    event + this class + heat number."""
+    return "P" if str(text or "").strip().lower().startswith("prelim") else "F"
+
+
+def _parse_program_heats(filepath, session_override=None):
+    """Meet Program CSV -> (heats, stats). heats: {(event_id, class, heat): dict}.
+    Keyed by round class so a whole-meet program with prelims AND finals of one
+    event keeps both heat 1s."""
     stats = {"inserted": 0, "updated": 0, "skipped": 0, "errors": [], "session": None, "meet_name": None}
     heats = {}
+    with open(filepath, newline="", encoding="utf-8-sig", errors="replace") as f:
+        for line_num, row in enumerate(csv.reader(f), start=1):
+            while len(row) <= max(
+                config.MM_COL_SESSION, config.MM_COL_EVENT_FULL,
+                config.MM_COL_HEAT_INFO, config.MM_COL_LANE
+            ):
+                row.append("")
 
+            session_raw = row[config.MM_COL_SESSION].strip()
+            event_raw   = row[config.MM_COL_EVENT_FULL].strip()
+            heat_raw    = row[config.MM_COL_HEAT_INFO].strip()
+            meet_raw    = row[config.MM_COL_MEET_NAME].strip()
+
+            if not event_raw.startswith("#") or not heat_raw.lower().startswith("heat"):
+                continue
+            # Page-break repeat of a heat header, e.g. "Heat 19  (#101 Women ...)":
+            # no round, no time. Keyed by round now, it would become a bogus
+            # timed-final heat.
+            if re.match(r"Heat\s+\d+\s+\(#", heat_raw, re.IGNORECASE):
+                continue
+
+            session = session_override or session_raw
+            if not stats["session"]:
+                stats["session"] = session
+            if not stats["meet_name"]:
+                stats["meet_name"] = _clean_meet_name(meet_raw)
+
+            event_info = _parse_event_col(event_raw)
+            parsed = _parse_heat_col(heat_raw)
+            if not parsed["heat_num"]:
+                continue
+
+            if event_info["combined"]:
+                if not parsed["gender"]:
+                    stats["errors"].append(
+                        f"Line {line_num}: combined event but no per-heat gender in heat col: {repr(heat_raw)}"
+                    )
+                    continue
+                event_id = event_info["genders"].get(parsed["gender"])
+                if not event_id:
+                    stats["errors"].append(
+                        f"Line {line_num}: heat gender {parsed['gender']!r} not in combined event genders "
+                        f"{event_info['genders']}: {repr(event_raw)}"
+                    )
+                    continue
+                event_name = f"{parsed['gender']} {event_info['base_name']}"
+            else:
+                event_id = event_info["event_id"]
+                event_name = event_info["event_name"]
+                if not event_id:
+                    stats["errors"].append(f"Line {line_num}: bad event col: {repr(event_raw)}")
+                    continue
+
+            key = (event_id, _round_class(parsed["heat_type"]), parsed["heat_num"])
+            if key not in heats:
+                heats[key] = {
+                    "session":    session,
+                    "event_id":   event_id,
+                    "event_name": event_name,
+                    "heat":       parsed["heat_num"],
+                    "heat_label": parsed["heat_label"],
+                    "heat_type":  parsed["heat_type"],
+                    "start_time": parsed["start_time"],
+                }
+            elif heats[key]["start_time"] is None and parsed["start_time"] is not None:
+                heats[key]["start_time"] = parsed["start_time"]
+    return heats, stats
+
+
+def _row_key(row):
+    return (str(row["event_id"]), _round_class(row["heat_type"]), str(row["heat"]))
+
+
+def import_schedule(filepath, meet_id, session_override=None, append=False):
+    """
+    Load a Meet Program CSV into the meet's schedule, merging in place:
+    a heat already there (same event, round class, heat number) gets the
+    program's times/labels; overrides, hidden flags and race links stay.
+    New heats are added. With a Session Report loaded, the rows' sessions
+    come from the Session Report (see reconcile_schedule); without one the
+    program's own session column is used (program-only fallback).
+    `append` is accepted for old callers and ignored: every import merges.
+    Returns stats dict.
+    """
     try:
-        with open(filepath, newline="", encoding="utf-8-sig", errors="replace") as f:
-            for line_num, row in enumerate(csv.reader(f), start=1):
-                while len(row) <= max(
-                    config.MM_COL_SESSION, config.MM_COL_EVENT_FULL,
-                    config.MM_COL_HEAT_INFO, config.MM_COL_LANE
-                ):
-                    row.append("")
-
-                session_raw = row[config.MM_COL_SESSION].strip()
-                event_raw   = row[config.MM_COL_EVENT_FULL].strip()
-                heat_raw    = row[config.MM_COL_HEAT_INFO].strip()
-                meet_raw    = row[config.MM_COL_MEET_NAME].strip()
-
-                if not event_raw.startswith("#") or not heat_raw.lower().startswith("heat"):
-                    continue
-
-                session = session_override or session_raw
-                if not stats["session"]:
-                    stats["session"] = session
-                if not stats["meet_name"]:
-                    stats["meet_name"] = _clean_meet_name(meet_raw)
-
-                event_info = _parse_event_col(event_raw)
-                parsed = _parse_heat_col(heat_raw)
-                if not parsed["heat_num"]:
-                    continue
-
-                if event_info["combined"]:
-                    if not parsed["gender"]:
-                        stats["errors"].append(
-                            f"Line {line_num}: combined event but no per-heat gender in heat col: {repr(heat_raw)}"
-                        )
-                        continue
-                    event_id = event_info["genders"].get(parsed["gender"])
-                    if not event_id:
-                        stats["errors"].append(
-                            f"Line {line_num}: heat gender {parsed['gender']!r} not in combined event genders "
-                            f"{event_info['genders']}: {repr(event_raw)}"
-                        )
-                        continue
-                    event_name = f"{parsed['gender']} {event_info['base_name']}"
-                else:
-                    event_id = event_info["event_id"]
-                    event_name = event_info["event_name"]
-                    if not event_id:
-                        stats["errors"].append(f"Line {line_num}: bad event col: {repr(event_raw)}")
-                        continue
-
-                key = (session, event_id, parsed["heat_num"])
-                if key not in heats:
-                    heats[key] = {
-                        "session":    session,
-                        "event_id":   event_id,
-                        "event_name": event_name,
-                        "heat":       parsed["heat_num"],
-                        "heat_label": parsed["heat_label"],
-                        "heat_type":  parsed["heat_type"],
-                        "start_time": parsed["start_time"],
-                    }
-                elif heats[key]["start_time"] is None and parsed["start_time"] is not None:
-                    heats[key]["start_time"] = parsed["start_time"]
-
+        heats, stats = _parse_program_heats(filepath, session_override)
     except Exception as e:
-        stats["errors"].append(f"File read error: {e}")
         log.error(f"Schedule import error: {e}")
-        return stats
+        return {"inserted": 0, "updated": 0, "skipped": 0, "errors": [f"File read error: {e}"],
+                "session": None, "meet_name": None}
 
     if not heats:
         stats["errors"].append("No valid heat data found.")
         return stats
 
-    def sort_key(item):
-        h = item[1]
-        t = h["start_time"] or "99:99"
-        try:   ev = int(h["event_id"])
-        except ValueError: ev = 9999
-        try:   ht = int(h["heat"])
-        except ValueError: ht = 9999
-        return (t, ev, ht)
-
-    ordered = sorted(heats.items(), key=sort_key)
-
+    batch = datetime.now().isoformat(timespec="microseconds")
     with get_write_conn() as conn:
-        # In append mode, new entries are placed after the current highest heat_order
-        if append:
-            row = conn.execute(
-                "SELECT MAX(heat_order) FROM schedule WHERE meet_id=?", (meet_id,)
-            ).fetchone()
-            next_order = (row[0] or 0) + 1
-        else:
-            next_order = 1
-
-        for order, (key, h) in enumerate(ordered, start=next_order):
-            session, event_id, heat_num = key
-            existing = conn.execute(
-                "SELECT id, override_start FROM schedule WHERE meet_id=? AND session=? AND event_id=? AND heat=?",
-                (meet_id, session, event_id, heat_num)
-            ).fetchone()
-
-            if existing is None:
+        existing = {}
+        for r in conn.execute("SELECT * FROM schedule WHERE meet_id=?", (meet_id,)):
+            if r["row_source"] == "manual":
+                continue
+            existing.setdefault(_row_key(r), r)
+        for key, h in heats.items():
+            row = existing.get(key)
+            if row is not None:
                 conn.execute(
-                    """INSERT INTO schedule
-                       (meet_id,session,event_id,event_name,heat,heat_label,heat_type,projected_start,heat_order)
-                       VALUES (?,?,?,?,?,?,?,?,?)""",
-                    (meet_id, h["session"], h["event_id"], h["event_name"],
-                     h["heat"], h["heat_label"], h["heat_type"], h["start_time"], order)
-                )
-                stats["inserted"] += 1
-            else:
-                # In append mode, preserve existing heat_order — don't resequence
-                if append:
-                    conn.execute(
-                        """UPDATE schedule SET event_name=?,heat_label=?,heat_type=?,
-                           projected_start=?,imported_at=datetime('now')
-                           WHERE id=?""",
-                        (h["event_name"], h["heat_label"], h["heat_type"],
-                         h["start_time"], existing["id"])
-                    )
-                else:
-                    conn.execute(
-                        """UPDATE schedule SET event_name=?,heat_label=?,heat_type=?,
-                           projected_start=?,heat_order=?,imported_at=datetime('now')
-                           WHERE id=?""",
-                        (h["event_name"], h["heat_label"], h["heat_type"],
-                         h["start_time"], order, existing["id"])
-                    )
-                if existing["override_start"]:
+                    """UPDATE schedule SET event_name=?, heat_label=?, heat_type=?,
+                       projected_start=?, program_batch=?, imported_at=datetime('now')
+                       WHERE id=?""",
+                    (h["event_name"], h["heat_label"], h["heat_type"], h["start_time"],
+                     batch, row["id"]))
+                if row["override_start"]:
                     stats["skipped"] += 1
                 else:
                     stats["updated"] += 1
+                continue
+            # New heat. Session is provisional: reconcile_schedule moves it to
+            # its Session Report session. A whole-meet program puts prelims and
+            # finals of one event under one session label, so on a clash the
+            # round goes into the label.
+            sessions = [h["session"], f"{h['session']} ({h['heat_type']})"]
+            for sess in sessions:
+                try:
+                    conn.execute(
+                        """INSERT INTO schedule
+                           (meet_id,session,event_id,event_name,heat,heat_label,heat_type,
+                            projected_start,heat_order,program_batch,row_source)
+                           VALUES (?,?,?,?,?,?,?,?,?,?,'program')""",
+                        (meet_id, sess, h["event_id"], h["event_name"], h["heat"],
+                         h["heat_label"], h["heat_type"], h["start_time"], 0, batch))
+                    stats["inserted"] += 1
+                    break
+                except Exception as e:
+                    if sess is sessions[-1]:
+                        stats["errors"].append(f"Event {h['event_id']} heat {h['heat']}: {e}")
+
+    flags = reconcile_schedule(meet_id, program_batch=batch)
+    stats["flags"] = flags
 
     log.info(
         f"Schedule imported: meet={meet_id} session={stats['session']} — "
         f"{stats['inserted']} inserted, {stats['updated']} updated, "
-        f"{stats['skipped']} overrides preserved, {len(stats['errors'])} errors"
+        f"{stats['skipped']} overrides preserved, {len(flags)} flag(s), {len(stats['errors'])} errors"
     )
     _log_ingestion(os.path.basename(filepath), "schedule", None, None, "imported")
-    # Imports replace schedule rows (new ids): re-link every race in the meet.
+    # Imports can add rows: re-link every race in the meet.
     try:
         link_races(meet_id)
     except Exception as e:
         log.warning(f"Race linking after import failed: {e}")
     return stats
+
+
+# ---------------------------------------------------------------------------
+# SESSION-REPORT-FIRST RECONCILE (2026-12-15)
+# ---------------------------------------------------------------------------
+STRAY_SESSION = "Not in Session Report"
+FLAG_EXTRA   = "Extra heat: Meet Program has more heats than the Session Report"
+FLAG_MISSING = "Missing from the latest Meet Program (hidden)"
+FLAG_STRAY   = "Event/round not in the Session Report"
+DEFAULT_HEAT_MINUTES = 2.5   # spacing for heats with no Meet Program time
+
+
+def _entry_heats(e):
+    first = e["first_heat"] or 1
+    return [str(h) for h in range(first, first + (e["heats"] or 0))]
+
+
+def reconcile_schedule(meet_id, program_batch=None):
+    """
+    Bring the schedule in line with the Session Report + Meet Program:
+      - every heat of every Session Report entry exists (created if needed),
+        in that entry's session; heat 1 of the entry carries its start time
+      - program heats past the Session Report's count stay, in the round's
+        last session, flagged FLAG_EXTRA
+      - heats whose event/round the Session Report lacks go to STRAY_SESSION,
+        flagged FLAG_STRAY
+      - heats of an entry the newest program covers but doesn't list are
+        hidden and flagged FLAG_MISSING (auto_hidden); listed again -> unhidden
+      - heat_order is rebuilt: day, then time, then event, then heat
+    Manual (Add Heat) rows are never touched. Without a Session Report only
+    the ordering of new rows happens (program-only fallback).
+    Returns a list of flag dicts for the import screen.
+    """
+    flags = []
+    with get_write_conn() as conn:
+        entries = [dict(r) for r in conn.execute(
+            "SELECT * FROM session_report_entries WHERE meet_id=? ORDER BY session_order",
+            (meet_id,))]
+        if not entries:
+            _order_new_rows(conn, meet_id)
+            return flags
+
+        rows = [dict(r) for r in conn.execute("SELECT * FROM schedule WHERE meet_id=?", (meet_id,))]
+        idx = {}
+        for r in rows:
+            if r.get("row_source") != "manual":
+                idx.setdefault(_row_key(r), r)
+
+        covered = set()
+        last_entry = {}     # (event, class) -> its last entry in file order
+        for e in entries:
+            cls = _round_class(e["round"])
+            last_entry[(e["event_id"], cls)] = e
+            heat_type = "Prelims" if cls == "P" else "Finals"
+            for i, h in enumerate(_entry_heats(e)):
+                key = (e["event_id"], cls, h)
+                covered.add(key)
+                sr_start = e["starts_at"] if i == 0 else None
+                row = idx.get(key)
+                try:
+                    if row is None:
+                        conn.execute(
+                            """INSERT INTO schedule
+                               (meet_id,session,event_id,event_name,heat,heat_type,heat_order,
+                                sr_round,session_report_start,session_report_imported_at,row_source)
+                               VALUES (?,?,?,?,?,?,0,?,?,datetime('now'),'session_report')""",
+                            (meet_id, e["session"], e["event_id"], e["event_name"] or "", h,
+                             heat_type, e["round"], sr_start))
+                    else:
+                        conn.execute(
+                            """UPDATE schedule SET session=?, sr_round=?, session_report_start=?,
+                               session_report_imported_at=datetime('now'),
+                               import_flag=CASE WHEN auto_hidden=1 THEN import_flag ELSE NULL END
+                               WHERE id=?""",
+                            (e["session"], e["round"], sr_start, row["id"]))
+                except Exception as ex:
+                    flags.append({"event_id": e["event_id"], "heat": h, "session": e["session"],
+                                  "flag": f"Could not place heat: {ex}"})
+
+        # Rows outside every Session Report range
+        for key, row in idx.items():
+            if key in covered:
+                continue
+            le = last_entry.get(key[:2])
+            if le is not None:
+                sess, flag = le["session"], FLAG_EXTRA
+            else:
+                sess, flag = STRAY_SESSION, FLAG_STRAY
+            try:
+                conn.execute("UPDATE schedule SET session=?, sr_round=?, import_flag=? WHERE id=?",
+                             (sess, le["round"] if le else None, flag, row["id"]))
+            except Exception:
+                conn.execute("UPDATE schedule SET import_flag=? WHERE id=?", (flag, row["id"]))
+            flags.append({"event_id": key[0], "heat": key[2], "session": sess, "flag": flag})
+
+        # Missing from the newest program that covers an entry -> hide + flag
+        rows = {_row_key(r): dict(r) for r in conn.execute(
+            "SELECT * FROM schedule WHERE meet_id=? AND COALESCE(row_source,'')!='manual'", (meet_id,))}
+        for e in entries:
+            cls = _round_class(e["round"])
+            ers = [rows.get((e["event_id"], cls, h)) for h in _entry_heats(e)]
+            ers = [r for r in ers if r]
+            batches = [r["program_batch"] for r in ers if r["program_batch"]]
+            if not batches:
+                continue   # no program covers this entry yet (e.g. unseeded finals)
+            latest = max(batches)
+            for r in ers:
+                if r["program_batch"] == latest:
+                    if r["auto_hidden"]:
+                        conn.execute("UPDATE schedule SET hidden=0, auto_hidden=0, import_flag=NULL WHERE id=?",
+                                     (r["id"],))
+                else:
+                    conn.execute("UPDATE schedule SET hidden=1, auto_hidden=1, import_flag=? WHERE id=?",
+                                 (FLAG_MISSING, r["id"]))
+                    flags.append({"event_id": e["event_id"], "heat": r["heat"], "session": e["session"],
+                                  "flag": FLAG_MISSING})
+
+        # Extra heats (past the Session Report's count) that the newest
+        # program for their round no longer lists: hide + flag the same way
+        newest = {}
+        for k, r in rows.items():
+            if r["program_batch"]:
+                newest[k[:2]] = max(newest.get(k[:2], ""), r["program_batch"])
+        for k, r in rows.items():
+            if k in covered or not r["program_batch"] or k[:2] not in last_entry:
+                continue
+            if r["program_batch"] < newest[k[:2]]:
+                conn.execute("UPDATE schedule SET hidden=1, auto_hidden=1, import_flag=? WHERE id=?",
+                             (FLAG_MISSING, r["id"]))
+                flags = [f for f in flags if not (f["event_id"] == k[0] and str(f["heat"]) == k[2])]
+                flags.append({"event_id": k[0], "heat": k[2], "session": r["session"], "flag": FLAG_MISSING})
+            elif r["auto_hidden"]:
+                conn.execute("UPDATE schedule SET hidden=0, auto_hidden=0 WHERE id=?", (r["id"],))
+
+        _order_all_rows(conn, meet_id, entries)
+    for f in flags:
+        log.info(f"Schedule flag: event {f['event_id']} heat {f['heat']} ({f['session']}): {f['flag']}")
+    return flags
+
+
+def _hhmm(t):
+    try:
+        hh, mm = str(t).split(":")[:2]
+        return int(hh) * 60 + int(mm)
+    except (ValueError, AttributeError):
+        return None
+
+
+def _num(v, default=9999):
+    try:
+        return int(v)
+    except (TypeError, ValueError):
+        return default
+
+
+def _order_all_rows(conn, meet_id, entries):
+    """heat_order = (day, time, event, heat). A heat without a Meet Program
+    time is placed by its Session Report entry: entry start + spacing, the
+    spacing being the gap to the session's next entry spread over its heats."""
+    by_key = {}
+    sess_starts = {}
+    for e in entries:
+        sess_starts.setdefault(e["session"], []).append(_hhmm(e["starts_at"]))
+        cls = _round_class(e["round"])
+        for h in _entry_heats(e):
+            by_key[(e["event_id"], cls, h)] = e
+    day_of_session = {e["session"]: e["day"] for e in entries}
+
+    def spacing(e):
+        st = _hhmm(e["starts_at"])
+        later = sorted(t for t in sess_starts.get(e["session"], []) if t is not None and st is not None and t > st)
+        if later and e["heats"]:
+            return max(0.5, min(10.0, (later[0] - st) / e["heats"]))
+        return DEFAULT_HEAT_MINUTES
+
+    rows = [dict(r) for r in conn.execute("SELECT * FROM schedule WHERE meet_id=?", (meet_id,))]
+
+    def key(r):
+        e = by_key.get(_row_key(r))
+        day = (e["day"] if e else day_of_session.get(r["session"])) or 99
+        t = _hhmm(r["projected_start"])
+        if t is None and e is not None and _hhmm(e["starts_at"]) is not None:
+            t = _hhmm(e["starts_at"]) + (_num(r["heat"], 1) - (e["first_heat"] or 1)) * spacing(e)
+        if t is None:
+            t = 99999
+        return (day, t, _num(r["event_id"]), _num(r["heat"]), r["id"])
+
+    for i, r in enumerate(sorted(rows, key=key), start=1):
+        conn.execute("UPDATE schedule SET heat_order=? WHERE id=?", (i, r["id"]))
+
+
+def _order_new_rows(conn, meet_id):
+    """Program-only fallback: rows already ordered keep their place, new ones
+    (heat_order 0) go after them sorted by time, event, heat -- the old
+    Append behaviour, so a finals program lands after the prelims."""
+    top = conn.execute("SELECT COALESCE(MAX(heat_order),0) FROM schedule WHERE meet_id=?",
+                       (meet_id,)).fetchone()[0]
+    new = [dict(r) for r in conn.execute(
+        "SELECT id, projected_start, event_id, heat FROM schedule WHERE meet_id=? AND COALESCE(heat_order,0)=0",
+        (meet_id,))]
+    new.sort(key=lambda r: (r["projected_start"] or "99:99", _num(r["event_id"]), _num(r["heat"])))
+    for i, r in enumerate(new, start=top + 1):
+        conn.execute("UPDATE schedule SET heat_order=? WHERE id=?", (i, r["id"]))
 
 
 def _clean_meet_name(raw):
@@ -811,6 +1025,11 @@ def dismiss_pending_schedule():
 _pending_session_map = {}
 _pending_session_map_lock = threading.Lock()
 
+# The last Session Report applied to an active meet. "New meet" wipes the
+# schedule (and its Session Report entries), so it re-applies this one when
+# the meet name still matches -- MM only re-exports the report when asked.
+_last_session_report = {}
+
 # Holds the outcome of the most recent Session Report ingestion, for display
 # in a notification modal (auto-applied already — this is FYI, not a gate).
 # Cleared when the operator dismisses it via the dashboard.
@@ -828,6 +1047,9 @@ def _set_session_report_notice(filename, file_mtime, status, meet_name=None, res
             "meet_name":        meet_name,
             "rows_updated":     (result or {}).get("rows_updated"),
             "unmatched_events": (result or {}).get("unmatched_events"),
+            "rows_created":     (result or {}).get("rows_created"),
+            "entries":          (result or {}).get("entries"),
+            "flags":            (result or {}).get("flags") or [],
             "message":          message,
             "detected_at":      datetime.now().isoformat(),
         })
@@ -846,39 +1068,58 @@ def dismiss_session_report_notice():
 
 def _parse_session_report(filepath):
     """
-    Parse a Session Report CSV into {event_id: {"session": label, "starts_at": "HH:MM"|None}}.
-    Session Reports cover potentially several sessions in one file, each
-    introduced by a "Session: N   <name>" row; every event row until the next
-    such row belongs to that session. Break rows (no event number) are skipped
-    here and read by _parse_session_report_breaks.
-    "starts_at" is the event's own single projected time (first heat only —
-    the Session Report has no per-heat breakdown), converted to 24h to match
-    projected_start/override_start's existing format.
+    Parse a Session Report CSV into a list of entries, one per event + round,
+    in file order: {session, session_order, day, round, event_id, event_name,
+    heats, first_heat, starts_at}.
+    A P/F meet lists an event twice (prelims session + finals session), a
+    split final twice too (Finals-S in the prelims session, Finals-2 in the
+    finals session); first_heat numbers a round's heats across its parts the
+    way the Meet Program does (Finals-S heats 1-3, Finals-2 heats 4-5).
+    "starts_at" is the entry's first heat (no per-heat times in this report).
     """
-    events = {}
+    entries = []
     current_session = None
+    session_order = {}
+    next_heat = {}   # (event, class) -> next heat number
     with open(filepath, newline="", encoding="utf-8-sig", errors="replace") as f:
         for row in csv.reader(f):
             while len(row) <= max(config.MM_COL_SR_SESSION_LABEL, config.MM_COL_SR_EVENT_NUM,
-                                   config.MM_COL_SR_EVENT_NAME, config.MM_COL_SR_STARTS_AT):
+                                   config.MM_COL_SR_EVENT_NAME, config.MM_COL_SR_STARTS_AT,
+                                   config.MM_COL_SR_ROUND, config.MM_COL_SR_HEATS,
+                                   config.MM_COL_SR_DAY_INFO):
                 row.append("")
 
-            label = row[config.MM_COL_SR_SESSION_LABEL].strip()
-            m = re.match(r"Session:\s*(.*)", label, re.IGNORECASE)
+            m = re.match(r"Session:\s*(.*)", row[config.MM_COL_SR_SESSION_LABEL].strip(), re.IGNORECASE)
             if m:
                 current_session = m.group(1).strip()
+                session_order.setdefault(current_session, len(session_order) + 1)
 
             event_num  = row[config.MM_COL_SR_EVENT_NUM].strip()
             event_name = row[config.MM_COL_SR_EVENT_NAME].strip()
-            if event_num.isdigit() and event_name and current_session:
-                starts_at_raw = row[config.MM_COL_SR_STARTS_AT].strip()
-                events[event_num] = {
-                    "event_name": event_name,
-                    "session": current_session,
-                    "starts_at": _parse_time_to_24h(starts_at_raw) if starts_at_raw else None,
-                }
-
-    return events
+            if not (event_num.isdigit() and event_name and current_session):
+                continue
+            rnd = row[config.MM_COL_SR_ROUND].strip() or "Finals"
+            try:
+                heats = int(row[config.MM_COL_SR_HEATS].strip())
+            except ValueError:
+                heats = 0
+            dm = re.search(r"Day of Meet:\s*(\d+)", row[config.MM_COL_SR_DAY_INFO], re.IGNORECASE)
+            k = (event_num, _round_class(rnd))
+            first = next_heat.get(k, 1)
+            next_heat[k] = first + heats
+            starts_at_raw = row[config.MM_COL_SR_STARTS_AT].strip()
+            entries.append({
+                "session": current_session,
+                "session_order": session_order[current_session],
+                "day": int(dm.group(1)) if dm else None,
+                "round": rnd,
+                "event_id": event_num,
+                "event_name": event_name,
+                "heats": heats,
+                "first_heat": first,
+                "starts_at": _parse_time_to_24h(starts_at_raw) if starts_at_raw else None,
+            })
+    return entries
 
 
 def _parse_session_report_breaks(filepath):
@@ -908,53 +1149,52 @@ def _parse_session_report_breaks(filepath):
     return breaks
 
 
-def _apply_session_map(events, meet_id, filename, breaks=None):
-    """Backfill schedule.session (every heat of the event) and
-    schedule.session_report_start (heat 1 only — the Session Report has no
-    per-heat times) per event_id. Logs (not raises) any event the Session
-    Report knows about that has no matching schedule rows yet — see the
-    letter-mismatch discussion: fails soft, per-event, never crashes."""
-    updated = 0
-    unmatched = []
+def _apply_session_map(entries, meet_id, filename, breaks=None):
+    """Store the Session Report's entries for the meet (replacing the last
+    report's) and rebuild the schedule from them: rows are created for every
+    heat it lists, moved to its sessions, and flagged where the Meet Program
+    disagrees (see reconcile_schedule). Overrides, hidden heats and race
+    links stay on their rows."""
     with get_write_conn() as conn:
-        for event_id, info in events.items():
-            cur = conn.execute(
-                "UPDATE schedule SET session=?, session_report_imported_at=datetime('now') WHERE meet_id=? AND event_id=?",
-                (info["session"], meet_id, event_id)
-            )
-            if cur.rowcount > 0:
-                updated += cur.rowcount
-            else:
-                unmatched.append(event_id)
-            if info.get("starts_at"):
-                conn.execute(
-                    "UPDATE schedule SET session_report_start=? WHERE meet_id=? AND event_id=? AND heat=?",
-                    (info["starts_at"], meet_id, event_id, "1")
-                )
-            # Backup copy of the event name (the meet program's stays primary),
-            # kept even for events with no schedule rows -- see get_event_names.
-            if info.get("event_name"):
-                conn.execute(
-                    """INSERT INTO session_report_events (meet_id, event_id, event_name, session, imported_at)
-                       VALUES (?,?,?,?,datetime('now'))
-                       ON CONFLICT(meet_id, event_id) DO UPDATE SET
-                         event_name=excluded.event_name, session=excluded.session,
-                         imported_at=excluded.imported_at""",
-                    (meet_id, event_id, info["event_name"], info["session"])
-                )
+        before = conn.execute("SELECT COUNT(*) FROM schedule WHERE meet_id=?", (meet_id,)).fetchone()[0]
+        conn.execute("DELETE FROM session_report_entries WHERE meet_id=?", (meet_id,))
+        seen = set()
+        for e in entries:
+            pk = (e["session"], e["event_id"], e["round"])
+            if pk in seen:
+                continue
+            seen.add(pk)
+            conn.execute(
+                """INSERT INTO session_report_entries
+                   (meet_id, session, session_order, day, round, event_id, event_name,
+                    heats, first_heat, starts_at) VALUES (?,?,?,?,?,?,?,?,?,?)""",
+                (meet_id, e["session"], e["session_order"], e["day"], e["round"], e["event_id"],
+                 e["event_name"], e["heats"], e["first_heat"], e["starts_at"]))
+            # Backup copy of the event name (the meet program's stays primary).
+            conn.execute(
+                """INSERT INTO session_report_events (meet_id, event_id, event_name, session, imported_at)
+                   VALUES (?,?,?,?,datetime('now'))
+                   ON CONFLICT(meet_id, event_id) DO UPDATE SET
+                     event_name=excluded.event_name, session=excluded.session,
+                     imported_at=excluded.imported_at""",
+                (meet_id, e["event_id"], e["event_name"], e["session"]))
+
+    flags = reconcile_schedule(meet_id)
 
     if breaks is not None:
         from database import replace_session_report_breaks
         replace_session_report_breaks(meet_id, breaks)
 
-    if unmatched:
-        log.warning(f"Session report {filename}: no schedule match for event(s) {unmatched} in meet {meet_id}")
-    log.info(f"Session report {filename}: updated session for {updated} schedule row(s), meet={meet_id}")
+    with get_conn() as conn:
+        after = conn.execute("SELECT COUNT(*) FROM schedule WHERE meet_id=?", (meet_id,)).fetchone()[0]
+    log.info(f"Session report {filename}: {len(entries)} event/round entries, "
+             f"{after - before} row(s) created, {len(flags)} flag(s), meet={meet_id}")
     try:
         link_races(meet_id)   # session report start times feed the time rule
     except Exception as e:
         log.warning(f"Race linking after session report failed: {e}")
-    return {"rows_updated": updated, "unmatched_events": unmatched,
+    return {"entries": len(entries), "rows_created": after - before, "rows_updated": after,
+            "unmatched_events": [], "flags": flags,
             "breaks": len(breaks) if breaks is not None else None}
 
 
@@ -1046,88 +1286,85 @@ def ingest_session_report(filepath):
         return {"status": "meet_mismatch", "message": msg}
 
     result = _apply_session_map(event_sessions, active["meet_id"], filename, breaks=sr_breaks)
+    _last_session_report.clear()
+    _last_session_report.update({
+        "filename": filename, "event_sessions": event_sessions, "breaks": sr_breaks,
+        "meet_name": report_meet_name, "file_mtime": file_mtime,
+    })
     _log_ingestion(filename, "session_report", None, None, "applied",
-                    f"{result['rows_updated']} updated, {len(result['unmatched_events'])} unmatched")
+                    f"{result['entries']} entries, {result['rows_created']} created, "
+                    f"{len(result['flags'])} flag(s)")
     _set_session_report_notice(filename, file_mtime, "applied",
                                 meet_name=active["meet_name"], result=result)
     return {"status": "applied", "meet_id": active["meet_id"], **result}
 
 
-def approve_schedule(scrub_races=True, append=False):
+def approve_schedule(mode="update", scrub_races=None, append=None):
     """
-    Called when operator approves a pending schedule via the dashboard.
+    Called when the operator approves a pending Meet Program via the dashboard.
 
-    scrub_races=True  -> Full wipe then import (new meet, clean slate)
-    scrub_races=False -> Keep race data, wipe and reimport schedule only
-    append=True       -> Keep races and existing schedule, append new entries only
+    mode="new"    -> New meet: wipe races + schedule, create the meet, import.
+    mode="update" -> Update: merge into the active meet in place (times and
+                     labels refreshed, new heats added, races, overrides and
+                     hidden heats kept). With no active meet, acts like New meet.
+    Old callers: scrub_races=True -> new; scrub_races=False / append -> update.
     """
+    if scrub_races is True:
+        mode = "new"
+    elif scrub_races is False or append:
+        mode = "update"
+
     with _pending_schedule_lock:
         if not _pending_schedule:
             return {"status": "error", "message": "No pending schedule"}
         pending = dict(_pending_schedule)
 
     filepath  = pending["filepath"]
-
-    # Append mode: keep everything, just add new entries to the existing active meet
-    if append:
-        active = get_active_meet()
-        if not active:
-            return {"status": "error", "message": "No active meet to append to"}
-        _backup_raw_file(filepath, "schedule")
-        with get_conn() as conn:
-            before = conn.execute("SELECT COALESCE(MAX(id), 0) FROM schedule").fetchone()[0]
-        result = import_schedule(filepath, active["meet_id"], append=True)
-        # So the dashboard can scroll to and highlight what was just added.
-        with get_conn() as conn:
-            result["new_schedule_ids"] = [r[0] for r in conn.execute(
-                "SELECT id FROM schedule WHERE meet_id=? AND id>? ORDER BY heat_order",
-                (active["meet_id"], before))]
-        with _pending_schedule_lock:
-            _pending_schedule.clear()
-        apply_pending_session_map(active["meet_id"], active["meet_name"])
-        log.info(f"Schedule appended: meet={active['meet_id']}")
-        return {"status": "appended", "meet_id": active["meet_id"], **result}
-
     meet_name = pending["meet_name"] or "Unknown Meet"
     meet_date = pending["meet_date"]
-    meet_id   = meet_date or datetime.now().strftime("%Y-%m-%d")
+    active = get_active_meet()
 
     # Pre-action exports — always, before any changes
-    active = get_active_meet()
     if active:
         log.info("Pre-import: exporting race log CSV...")
         export_race_log_csv(active["meet_id"])
         log.info("Pre-import: taking DB snapshot...")
         snapshot_db("pre_import")
-
     _backup_raw_file(filepath, "schedule")
 
-    if scrub_races:
-        wipe_database()
-        create_meet(meet_id, meet_name, meet_date, set_active=True)
-    elif active:
-        # Keep = merge into the current meet: reuse its meet_id so existing
-        # race data stays joined to the new schedule, even if the uploaded
-        # program carries a different date (e.g. a multi-day meet program
-        # re-uploaded mid-meet). Use Scrub to start a separate meet.
+    if mode == "update" and active:
         meet_id = active["meet_id"]
-        with get_write_conn() as conn:
-            conn.execute("DELETE FROM schedule WHERE meet_id=?", (meet_id,))
-            conn.execute("UPDATE meets SET meet_name=? WHERE meet_id=?",
-                         (meet_name, meet_id))
-    else:
-        with get_write_conn() as conn:
-            conn.execute("DELETE FROM schedule")
-            conn.execute("DELETE FROM meets")
-        create_meet(meet_id, meet_name, meet_date, set_active=True)
+        with get_conn() as conn:
+            before = conn.execute("SELECT COALESCE(MAX(id), 0) FROM schedule").fetchone()[0]
+        result = import_schedule(filepath, meet_id)
+        with get_conn() as conn:
+            result["new_schedule_ids"] = [r[0] for r in conn.execute(
+                "SELECT id FROM schedule WHERE meet_id=? AND id>? ORDER BY heat_order",
+                (meet_id, before))]
+        with _pending_schedule_lock:
+            _pending_schedule.clear()
+        apply_pending_session_map(meet_id, active["meet_name"])
+        log.info(f"Schedule updated: meet={meet_id}")
+        return {"status": "updated", "meet_id": meet_id, **result}
+
+    meet_id = meet_date or datetime.now().strftime("%Y-%m-%d")
+    wipe_database()
+    create_meet(meet_id, meet_name, meet_date, set_active=True)
     result = import_schedule(filepath, meet_id)
 
     with _pending_schedule_lock:
         _pending_schedule.clear()
-    apply_pending_session_map(meet_id, pending["meet_name"])
+    sr = apply_pending_session_map(meet_id, pending["meet_name"])
+    if sr is None and _last_session_report.get("meet_name") and pending["meet_name"] and not _meet_names_conflict(
+            _last_session_report.get("meet_name"), pending["meet_name"]):
+        last = dict(_last_session_report)
+        sr = _apply_session_map(last["event_sessions"], meet_id, last["filename"], breaks=last.get("breaks"))
+        log.info(f"New meet: re-applied last Session Report {last['filename']}")
+    if sr and sr.get("flags") is not None:
+        result["flags"] = sr["flags"]
 
-    log.info(f"Schedule imported: meet={meet_id} meet_name={meet_name} scrub={scrub_races}")
-    return {"status": "imported", "meet_id": meet_id, "scrubbed": scrub_races, **result}
+    log.info(f"Schedule imported as new meet: meet={meet_id} meet_name={meet_name}")
+    return {"status": "imported", "meet_id": meet_id, "scrubbed": True, **result}
 
 
 def ingest_schedule_file(filepath, meet_id=None, session_override=None):

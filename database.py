@@ -225,6 +225,24 @@ CREATE TABLE IF NOT EXISTS session_report_events (
     PRIMARY KEY (meet_id, event_id)
 );
 
+-- Session Report, one row per event + round (session-report-first schedule,
+-- 2026-12-15). A P/F meet lists an event twice (prelims + finals session), and
+-- a split final twice (Finals-S + Finals-2). first_heat numbers heats across
+-- the parts of one round: Finals-S 1-3, Finals-2 4-5.
+CREATE TABLE IF NOT EXISTS session_report_entries (
+    meet_id       TEXT NOT NULL,
+    session       TEXT NOT NULL,
+    session_order INTEGER,
+    day           INTEGER,
+    round         TEXT NOT NULL,
+    event_id      TEXT NOT NULL,
+    event_name    TEXT,
+    heats         INTEGER,
+    first_heat    INTEGER,
+    starts_at     TEXT,
+    PRIMARY KEY (meet_id, session, event_id, round)
+);
+
 -- Breaks between events (display only). Kept apart from schedule so
 -- next-heat, Companion, the announcer and auto-scroll never see them. MM's
 -- heat times already include breaks, so these never shift heat times.
@@ -286,6 +304,22 @@ DOLPHIN5_COLUMN_MIGRATIONS = [
 ]
 
 
+# Session-report-first schedule (2026-12-15):
+#   sr_round       Session Report round of the row (Prelims/Finals/Finals-S/Finals-2)
+#   program_batch  time of the last Meet Program import that listed this heat
+#   import_flag    mismatch note shown as a badge (extra/missing heat, not in SR)
+#   auto_hidden    1 = hidden by an import (heat missing from the program);
+#                  only these are unhidden again when the program lists them
+#   row_source     'manual' for Add Heat rows: imports never move or hide them
+SCHEDULE_SR_FIRST_MIGRATIONS = [
+    "ALTER TABLE schedule ADD COLUMN sr_round TEXT",
+    "ALTER TABLE schedule ADD COLUMN program_batch TEXT",
+    "ALTER TABLE schedule ADD COLUMN import_flag TEXT",
+    "ALTER TABLE schedule ADD COLUMN auto_hidden INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE schedule ADD COLUMN row_source TEXT",
+]
+
+
 def init_db():
     """Create all tables if they don't exist. Safe to call on every startup."""
     log.info(f"Initializing database at {config.DB_PATH}")
@@ -310,6 +344,7 @@ def init_db():
             "ALTER TABLE schedule ADD COLUMN session_report_imported_at TEXT",
             "ALTER TABLE checklist_items ADD COLUMN notes TEXT",
             "ALTER TABLE schedule ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0",
+            *SCHEDULE_SR_FIRST_MIGRATIONS,
             "ALTER TABLE schedule_breaks ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0",
             "ALTER TABLE race_log ADD COLUMN schedule_id INTEGER",
             *DOLPHIN5_COLUMN_MIGRATIONS,
@@ -560,8 +595,8 @@ def add_manual_heat(meet_id, session, event_id, event_name, heat,
         conn.execute(
             """INSERT INTO schedule
                (meet_id, session, event_id, event_name, heat, heat_label,
-                heat_type, projected_start, heat_order)
-               VALUES (?,?,?,?,?,?,?,?,?)""",
+                heat_type, projected_start, heat_order, row_source)
+               VALUES (?,?,?,?,?,?,?,?,?,'manual')""",
             (meet_id, session, event_id, event_name, heat,
              heat_label, heat_type, projected_start, max_order + 1)
         )
@@ -729,6 +764,8 @@ def get_race_dashboard(meet_id, session=None, db_path=None, include_hidden=False
             s.projected_start,
             s.override_start,
             s.session_report_start,
+            s.import_flag,
+            s.sr_round,
             s.override_start IS NOT NULL AS has_override,
             r.id AS race_log_id,
             r.source,
@@ -829,6 +866,7 @@ def get_race_dashboard(meet_id, session=None, db_path=None, include_hidden=False
                 "ALTER TABLE pending_dolphin ADD COLUMN dolphin_source_format TEXT NOT NULL DEFAULT 'do3'",
                 "ALTER TABLE schedule ADD COLUMN session_report_imported_at TEXT",
                 "ALTER TABLE schedule ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0",
+            *SCHEDULE_SR_FIRST_MIGRATIONS,
                 "ALTER TABLE race_log ADD COLUMN schedule_id INTEGER",
                 *DOLPHIN5_COLUMN_MIGRATIONS,
             ]:
@@ -1434,6 +1472,7 @@ def wipe_database():
     with get_write_conn() as conn:
         conn.execute("DELETE FROM race_log")
         conn.execute("DELETE FROM schedule")
+        conn.execute("DELETE FROM session_report_entries")
         conn.execute("DELETE FROM meets")
         conn.execute("DELETE FROM pending_dolphin")
         conn.execute("DELETE FROM pending_cts")
@@ -1861,11 +1900,12 @@ def _apply_session_report_cascade(rows):
     for r in rows:
         sr = _hhmm_to_min(r.get("session_report_start"))
         mp = _hhmm_to_min(r.get("projected_start"))
-        if sr is not None and mp is not None and r["event_id"] not in anchors:
-            anchors[r["event_id"]] = (sr, mp)
+        k = (r["event_id"], r.get("session"))   # per event+session: P/F and split finals
+        if sr is not None and mp is not None and k not in anchors:
+            anchors[k] = (sr, mp)
     for r in rows:
         r["time_from_session_report"] = False
-        a = anchors.get(r["event_id"])
+        a = anchors.get((r["event_id"], r.get("session")))
         mp = _hhmm_to_min(r.get("projected_start"))
         if not a or mp is None or r.get("override_start"):
             continue

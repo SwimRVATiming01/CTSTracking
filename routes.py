@@ -306,6 +306,10 @@ DASHBOARD_HTML = """
     .btn-keep    { background:#0f3460; color:#a0c4ff; }
     .btn-dismiss { background:#2a2a2a; color:#888; }
     .btn-add     { background:#1a3a1a; color:#6bff6b; }
+    .flag-list { max-height:260px; overflow-y:auto; font-size:12px; margin:8px 0;
+                 border:1px solid #444; border-radius:4px; padding:6px 8px; background:#1a1a1a; }
+    .flag-list div { padding:2px 0; }
+    .badge-flag { background:#7a4a00; color:#ffd27a; cursor:help; }
 
     /* Form inputs */
     .modal-form { display:grid; grid-template-columns:1fr 1fr; gap:7px; margin:12px 0; }
@@ -406,10 +410,19 @@ DASHBOARD_HTML = """
     </div>
     <div id="modal-race-warning" class="modal-race-warning"></div>
     <p>How would you like to proceed?</p>
-    <button class="modal-btn btn-scrub"   onclick="approveSchedule('scrub')">Scrub Race Data &amp; Import</button>
-    <button class="modal-btn btn-keep"    onclick="approveSchedule('keep')">Keep Race Data &amp; Import</button>
-    <button class="modal-btn btn-add"     onclick="approveSchedule('append')">Append to Schedule</button>
+    <button class="modal-btn btn-add"     onclick="approveSchedule('update')" title="Merge into the current meet: refresh times, add new heats. Keeps races, overrides and hidden heats.">Update</button>
+    <button class="modal-btn btn-scrub"   onclick="approveSchedule('new')" title="Erase the current meet (races and schedule) and start this one fresh.">New meet</button>
     <button class="modal-btn btn-dismiss" onclick="dismissSchedule()">Dismiss</button>
+  </div>
+</div>
+
+<!-- Import Flags Modal (Meet Program import vs Session Report) -->
+<div id="import-flags-overlay" class="modal-overlay">
+  <div class="modal-box">
+    <h2>&#x26A0; Meet Program vs Session Report</h2>
+    <p id="import-flags-summary"></p>
+    <div id="import-flags-list"></div>
+    <button class="modal-btn btn-dismiss" onclick="document.getElementById('import-flags-overlay').classList.remove('show')">OK</button>
   </div>
 </div>
 
@@ -418,6 +431,7 @@ DASHBOARD_HTML = """
   <div class="modal-box">
     <h2 id="sr-title">&#x1F4CA; Session Report Ingested</h2>
     <p id="sr-summary"></p>
+    <div id="sr-flags"></div>
     <div class="meet-info">
       <div><b>Meet:</b> <span id="sr-meet-name">&#8212;</span></div>
       <div><b>File:</b> <span id="sr-filename">&#8212;</span></div>
@@ -1491,8 +1505,8 @@ function checkPendingSchedule() {
         const warn = document.getElementById('modal-race-warning');
         if (pendingRaceCount > 0) {
           warn.innerHTML = '<b>\u26a0 The current meet has ' + pendingRaceCount + ' race result(s).</b><br>'
-            + '<b>Scrub</b> erases all of them. <b>Keep</b> keeps them but replaces the whole schedule with this file.<br>'
-            + 'To add a finals program to the prelims already loaded, use <b>Append to Schedule</b>.';
+            + '<b>Update</b> keeps them and merges this file into the schedule (use it for a finals program or a re-export).<br>'
+            + '<b>New meet</b> erases all of them.';
           warn.classList.add('show');
         } else {
           warn.classList.remove('show');
@@ -1535,15 +1549,13 @@ function showNewRows(ids) {
 }
 
 function approveSchedule(mode) {
-  if (mode === 'scrub' && pendingRaceCount > 0 &&
-      !confirm('Scrub will ERASE ' + pendingRaceCount + ' race result(s) from the current meet.\\n\\n'
-               + 'To add finals to the prelims already loaded, cancel and use Append to Schedule.\\n\\n'
-               + 'Erase them and import?')) {
+  if (mode === 'new' && pendingRaceCount > 0 &&
+      !confirm('New meet will ERASE ' + pendingRaceCount + ' race result(s) from the current meet.\\n\\n'
+               + 'To add finals or a re-export to the meet already loaded, cancel and use Update.\\n\\n'
+               + 'Erase them and start a new meet?')) {
     return;
   }
-  const body = mode === 'append' ? {append: true}
-             : mode === 'keep'   ? {scrub_races: false}
-             :                     {scrub_races: true};
+  const body = {mode: mode};
   fetch('/api/schedule/approve', {
     method: 'POST',
     headers: {'Content-Type': 'application/json'},
@@ -1551,12 +1563,27 @@ function approveSchedule(mode) {
   }).then(r => r.json()).then(result => {
     clearInterval(scheduleAgeTimer);
     document.getElementById('modal-overlay').classList.remove('show');
-    if (mode === 'append' && result && result.new_schedule_ids && result.new_schedule_ids.length) {
+    if (mode === 'update' && result && result.new_schedule_ids && result.new_schedule_ids.length) {
       showNewRows(result.new_schedule_ids);
     } else {
       loadDashboard();
     }
+    if (result && result.flags && result.flags.length) {
+      document.getElementById('import-flags-summary').textContent =
+        result.flags.length + ' heat(s) where the Meet Program and Session Report disagree:';
+      document.getElementById('import-flags-list').innerHTML = flagListHtml(result.flags);
+      document.getElementById('import-flags-overlay').classList.add('show');
+    }
   });
+}
+
+// List of import flags for the pop-ups (see ingestion.reconcile_schedule).
+function flagListHtml(flags) {
+  if (!flags || !flags.length) return '';
+  const esc = t => String(t == null ? '' : t).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+  return '<div class="flag-list">' + flags.map(f =>
+    '<div><b>Event ' + esc(f.event_id) + ' heat ' + esc(f.heat) + '</b> (' + esc(f.session) + '): ' + esc(f.flag) + '</div>'
+  ).join('') + '</div>';
 }
 
 function dismissSchedule() {
@@ -1590,9 +1617,9 @@ function checkSessionReportNotice() {
 
         let summary;
         if (data.status === 'applied') {
-          summary = 'Updated session for ' + (data.rows_updated ?? 0) + ' event row(s).';
-          if (data.unmatched_events && data.unmatched_events.length) {
-            summary += ' ' + data.unmatched_events.length + ' event(s) had no matching schedule row \u2014 see Log tab.';
+          summary = (data.entries ?? 0) + ' event/round(s) read; ' + (data.rows_created ?? 0) + ' heat row(s) created.';
+          if (data.flags && data.flags.length) {
+            summary += ' ' + data.flags.length + ' heat(s) where the Meet Program and Session Report disagree:';
           }
         } else if (data.status === 'pending') {
           summary = 'No active meet yet \u2014 will apply automatically once a schedule is approved.';
@@ -1602,6 +1629,7 @@ function checkSessionReportNotice() {
           summary = data.message || 'Could not process this file.';
         }
         document.getElementById('sr-summary').textContent = summary;
+        document.getElementById('sr-flags').innerHTML = data.status === 'applied' ? flagListHtml(data.flags) : '';
 
         document.getElementById('sr-meet-name').textContent = data.meet_name || '\u2014';
         document.getElementById('sr-filename').textContent  = data.filename  || '\u2014';
@@ -1896,6 +1924,13 @@ function roundBadge(heatType) {
   return short ? ' <span class="badge badge-round" title="' + heatType + '">' + short + '</span>' : '';
 }
 
+// Import mismatch (Meet Program vs Session Report), see reconcile_schedule.
+function flagBadge(flag) {
+  if (!flag) return '';
+  const t = String(flag).replace(/"/g, '&quot;');
+  return ' <span class="badge badge-flag" title="' + t + '">\u26a0</span>';
+}
+
 // Returns "3 · A" when heat_label ends with a final letter, otherwise just heat number.
 function heatDisplay(heat, heat_label) {
   if (!heat_label) return heat;
@@ -2005,7 +2040,7 @@ function renderRow(row) {
 
   return '<tr class="' + cls + '" data-key="' + rowKey(row).replace(/"/g, '&quot;') + '">' +
     evCell +
-    '<td>' + heatDisplay(row.heat, row.heat_label) + roundBadge(row.heat_type) + '</td>' +
+    '<td>' + heatDisplay(row.heat, row.heat_label) + roundBadge(row.heat_type) + flagBadge(row.import_flag) + '</td>' +
     '<td>' + (projectedTimeFor(row) || '\u2014') + '</td>' +
     '<td>' + delta + '</td>' +
     lanes +
@@ -3899,9 +3934,11 @@ def api_pending_schedule():
 @app.route("/api/schedule/approve", methods=["POST"])
 def api_approve_schedule():
     data = request.json or {}
-    append = data.get("append", False)
-    scrub = data.get("scrub_races", True)
-    result = approve_schedule(scrub_races=scrub, append=append)
+    mode = data.get("mode")
+    if mode not in ("new", "update"):
+        # old clients: scrub_races / append
+        mode = "update" if (data.get("append") or data.get("scrub_races") is False) else "new"
+    result = approve_schedule(mode=mode)
     return jsonify(result)
 
 

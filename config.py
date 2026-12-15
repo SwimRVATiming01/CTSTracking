@@ -234,6 +234,9 @@ MM_COL_SR_SESSION_LABEL = 6   # e.g. "Session: 1   8 and Unders"
 MM_COL_SR_EVENT_NUM     = 15  # Event number, e.g. "25"
 MM_COL_SR_EVENT_NAME    = 16  # Event name, or "  Break: 5 Minutes:" for break rows
 MM_COL_SR_STARTS_AT     = 20  # Event's projected start time, e.g. "05:30 PM" — first heat only, not per-heat
+MM_COL_SR_DAY_INFO      = 7   # e.g. "Day of Meet: 1   Starts at 08:30 AM   Heat Interval: ..."
+MM_COL_SR_ROUND         = 14  # "Prelims", "Finals", "Finals-S" (split, prelims session), "Finals-2" (rest of a split)
+MM_COL_SR_HEATS         = 18  # Heat count for this event + round
 
 # ---------------------------------------------------------------------------
 # LOGGING
