@@ -4,12 +4,12 @@ Runs on the PC whose sound goes to the PA (the Spotify PC). It ducks one program
 
 ## Setup on a PC
 
-1. Install Python 3.11+ ("Add to PATH" ticked).
+1. Install Python 3.13 from python.org (the 64-bit Windows installer; Kokoro does not support 3.14+ yet). Start the helper with `py -3.13` / `pyw -3.13` so another installed Python is never picked by mistake.
 2. Copy this whole `announcer` folder to the PC, e.g. `C:\CTSAnnouncer`.
 3. In that folder:
    ```
-   pip install -r requirements.txt
-   python -m piper.download_voices --data-dir voices en_US-lessac-medium
+   py -3.13 -m pip install -r requirements.txt
+   py -3.13 -m piper.download_voices --data-dir voices en_US-lessac-medium
    ```
    For Kokoro (optional, ~350 MB), download these two files into `voices\`:
    - https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/kokoro-v1.0.onnx
@@ -43,7 +43,12 @@ Runs on the PC whose sound goes to the PA (the Spotify PC). It ducks one program
    Comments go on their own line: a `#` after a value on the same line becomes part of the value and stops the helper from starting.
    The voice settings (`speech_volume`, `heat_speed`, `event_speed`, `event_pause`, `engine`, `kokoro_voice`) are normally set in CTSTracking instead: Peripherals > PA Announcer > Voice. Once saved there they replace the .ini values, reach the helper within seconds, and need no restart. Every other .ini setting is read only at startup.
    On a test PC without Spotify, set `duck_app` to any program that plays sound (for example `chrome.exe` or `vlc.exe`).
-5. Run `python announcer_helper.py`. Allow it through Windows Firewall (Private networks) when asked. Each line is made the first time it is needed and kept in `clips\<voice>\cache\` (Kokoro: `clips\kokoro_<voice>\cache\`). CTSTracking sends the locked heat and the one after it ahead of time, during the race, so Announce normally plays a ready-made file. Piper takes about 0.1 s a line, Kokoro about 2 s for an event line and 0.3 s for a heat line; if Kokoro fails, that line is made with Piper.
+5. Run `install_shortcuts.bat` once. It adds **CTS Announcer** to the Start menu and starts the helper at each Windows logon. Start it now from the Start menu (or double-click `CTS Announcer.bat`). It runs with no window, as an icon in the system tray:
+   - green = ready, orange = a problem (hover for what), red = CTSTracking not found
+   - right-click: **Music up**, **Open log**, **Restart helper**, **Quit** (asks first)
+   - only one copy can run: a second one says so and closes.
+
+   To see the log live in a window instead: `py -3.13 announcer_helper.py --console`. Allow it through Windows Firewall (Private networks) when asked.
 
 ## Commands (Companion Generic HTTP, GET or POST)
 

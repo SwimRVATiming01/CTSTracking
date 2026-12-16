@@ -42,7 +42,11 @@ Failures are silent on the PA by design: anything that goes wrong is
 logged and answered with an error, never spoken, and the music is never
 turned up unless asked.
 
-Run:  python announcer_helper.py            (settings in announcer.ini)
+Run:  pyw -3.13 announcer_helper.py         tray icon, no window (normal use; the
+                                            Start menu / Startup shortcuts do this)
+      py -3.13 announcer_helper.py --console   old way: log in a terminal window
+Settings in announcer.ini. install_shortcuts.bat makes the Start menu entry
+and starts the helper with Windows.
 """
 
 import configparser
@@ -163,9 +167,10 @@ _fh = RotatingFileHandler(os.path.join(BASE_DIR, "announcer.log"),
                           maxBytes=1_000_000, backupCount=2, encoding="utf-8")
 _fh.setFormatter(_fmt)
 log.addHandler(_fh)
-_sh = logging.StreamHandler()
-_sh.setFormatter(_fmt)
-log.addHandler(_sh)
+if sys.stderr is not None:          # pythonw (tray mode) has no console
+    _sh = logging.StreamHandler()
+    _sh.setFormatter(_fmt)
+    log.addHandler(_sh)
 
 
 class _LogRing(logging.Handler):
@@ -843,12 +848,153 @@ class Handler(BaseHTTPRequestHandler):
         log.info(f"{self.client_address[0]} {self.command} {self.path}")
 
 
+# ===========================================================================
+# TRAY ICON  (pythonw: no console window; right-click menu)
+# ===========================================================================
+
+def _message_box(text, yes_no=False):
+    """Windows message box from a windowless process. yes_no -> True on Yes."""
+    import ctypes
+    flags = 0x4 | 0x20 if yes_no else 0x40      # YESNO+QUESTION / INFORMATION
+    flags |= 0x40000                             # topmost
+    r = ctypes.windll.user32.MessageBoxW(None, text, "CTS Announcer", flags)
+    return r == 6
+
+
+def tray_state():
+    """(colour, one-line tooltip) for the tray icon."""
+    if not SERVER["address"]:
+        return "red", "No CTSTracking server found"
+    problems = []
+    if SPEAKER.voice is None:
+        problems.append("Piper voice not loaded")
+    if SETTINGS["engine"] == "kokoro" and not KOKORO.ready() and not KOKORO.loading:
+        problems.append("Kokoro not available")
+    if DUCK.state["app_running"] is False:
+        problems.append(f"{SETTINGS['duck_app']} not found")
+    if DUCK.state["error"]:
+        problems.append("volume control error")
+    if LAST_ERROR["time"] and time.time() - LAST_ERROR["time"] < 600:
+        problems.append(f"problem at {LAST_ERROR['at']}")
+    if problems:
+        return "orange", "; ".join(problems)
+    vol = DUCK.state["volume"]
+    music = f"music {vol:.0%}" if vol is not None else "music ?"
+    return "green", f"Ready, {Speaker._engine_wanted()}, {music}"
+
+
+def _icon_image(colour):
+    from PIL import Image, ImageDraw
+    img = Image.new("RGBA", (64, 64), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    fill = {"green": (40, 190, 80), "orange": (240, 150, 20), "red": (220, 50, 50)}[colour]
+    d.ellipse((4, 4, 60, 60), fill=fill, outline=(20, 20, 20), width=3)
+    d.rectangle((20, 24, 30, 40), fill=(255, 255, 255))                 # speaker
+    d.polygon([(30, 24), (42, 14), (42, 50), (30, 40)], fill=(255, 255, 255))
+    return img
+
+
+def _restart(icon, httpd):
+    """Start a fresh copy, then leave (the new one waits for the port)."""
+    import subprocess
+    log.info("Restart requested from the tray")
+    args = [sys.executable, os.path.abspath(__file__)] + [a for a in sys.argv[1:]]
+    subprocess.Popen(args, cwd=BASE_DIR, close_fds=True)
+    icon.stop()
+    httpd.shutdown()
+    os._exit(0)
+
+
+def run_tray(httpd):
+    import pystray
+    images = {c: _icon_image(c) for c in ("green", "orange", "red")}
+
+    def music_up(icon, item):
+        DUCK.volume_up("music up")
+
+    def open_log(icon, item):
+        os.startfile(os.path.join(BASE_DIR, "announcer.log"))
+
+    def restart(icon, item):
+        _restart(icon, httpd)
+
+    def quit_(icon, item):
+        if _message_box("Quit the PA announcer?\n\nAnnouncements and the Spotify duck stop "
+                        "until it is started again (Start menu > CTS Announcer).", yes_no=True):
+            log.info("Quit from the tray")
+            icon.stop()
+            httpd.shutdown()
+            os._exit(0)
+
+    icon = pystray.Icon("CTSAnnouncer", images["red"], f"CTS Announcer {HELPER_VERSION}",
+                        menu=pystray.Menu(
+                            pystray.MenuItem("Music up", music_up),
+                            pystray.MenuItem("Open log", open_log),
+                            pystray.Menu.SEPARATOR,
+                            pystray.MenuItem("Restart helper", restart),
+                            pystray.MenuItem("Quit", quit_)))
+
+    def refresh(icon):
+        icon.visible = True
+        while True:
+            try:
+                colour, text = tray_state()
+                icon.icon = images[colour]
+                icon.title = f"CTS Announcer {HELPER_VERSION}: {text}"[:127]
+            except Exception as e:
+                log.debug(f"Tray refresh: {e}")
+            time.sleep(2)
+    icon.run(setup=refresh)
+
+
+class _ExclusiveServer(ThreadingHTTPServer):
+    """Windows lets two programs share a port marked reusable (the default
+    for Python's HTTP server), so claim it exclusively: a second copy of the
+    helper then fails to start instead of silently splitting the commands."""
+    allow_reuse_address = False
+
+    def server_bind(self):
+        if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
+
+
+def _bind(port, tries=20):
+    """The HTTP server; also the one-copy-only check (a second helper can't
+    have the port). Retries a few seconds for Restart's hand-over."""
+    for i in range(tries):
+        try:
+            return _ExclusiveServer(("0.0.0.0", port), Handler)
+        except OSError:
+            time.sleep(0.5)
+    return None
+
+
 def main():
+    console = "--console" in sys.argv
     log.info(f"Announcer helper {HELPER_VERSION} starting on port {SETTINGS['port']}, "
-             f"ducking {SETTINGS['duck_app']}")
+             f"ducking {SETTINGS['duck_app']}" + (" (console)" if console else " (tray)"))
+    httpd = _bind(SETTINGS["port"])
+    if httpd is None:
+        msg = (f"Port {SETTINGS['port']} is in use: the announcer is probably already running "
+               "(look for its icon in the tray). This copy will close.")
+        log.error(msg)
+        if not console:
+            _message_box(msg)
+        os._exit(1)
     threading.Thread(target=_heartbeat_loop, args=(status,), daemon=True,
                      name="heartbeat").start()
-    ThreadingHTTPServer(("0.0.0.0", SETTINGS["port"]), Handler).serve_forever()
+    if console:
+        httpd.serve_forever()
+        return
+    threading.Thread(target=httpd.serve_forever, daemon=True, name="http").start()
+    try:
+        run_tray(httpd)
+    except Exception as e:
+        # No tray (pystray missing, ...): keep serving without an icon.
+        log.error(f"Tray icon unavailable ({e}); running without it")
+        while True:
+            time.sleep(3600)
 
 
 if __name__ == "__main__":
