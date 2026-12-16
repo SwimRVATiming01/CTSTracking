@@ -483,6 +483,9 @@ def refresh_from_clock(pool=1):
     raw = companion_state.get_fresh(pool)
     ev, ht = (state.get("current_event"), state.get("current_heat")) if state.get("active") else (None, None)
     on_reset(meet["meet_id"], pool, raw["heat"] if raw else None, ev, ht, source="race clock")
+    import heat_selfcheck
+    heat_selfcheck.note_race_clock(meet["meet_id"], pool, raw["heat"] if raw else None,
+                                   raw["event_id"] if raw else None)
     return {"ok": True, "lock": get_lock()}
 
 
