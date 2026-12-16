@@ -65,7 +65,7 @@ import winsound
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from logging.handlers import RotatingFileHandler
 
-HELPER_VERSION = "0.5.0"
+HELPER_VERSION = "0.5.1"
 
 BASE_DIR = (os.path.dirname(sys.executable) if getattr(sys, "frozen", False)
             else os.path.dirname(os.path.abspath(__file__)))
@@ -856,7 +856,7 @@ def _message_box(text, yes_no=False):
     """Windows message box from a windowless process. yes_no -> True on Yes."""
     import ctypes
     flags = 0x4 | 0x20 if yes_no else 0x40      # YESNO+QUESTION / INFORMATION
-    flags |= 0x40000                             # topmost
+    flags |= 0x40000 | 0x10000                   # topmost, bring to the front
     r = ctypes.windll.user32.MessageBoxW(None, text, "CTS Announcer", flags)
     return r == 6
 
@@ -919,12 +919,19 @@ def run_tray(httpd):
         _restart(icon, httpd)
 
     def quit_(icon, item):
-        if _message_box("Quit the PA announcer?\n\nAnnouncements and the Spotify duck stop "
-                        "until it is started again (Start menu > CTS Announcer).", yes_no=True):
-            log.info("Quit from the tray")
-            icon.stop()
-            httpd.shutdown()
-            os._exit(0)
+        # Ask on its own thread: a message box opened inside the tray's menu
+        # handler blocks the tray's message loop, and its buttons never work.
+        def ask():
+            if _message_box("Quit the PA announcer?\n\nAnnouncements and the Spotify duck stop "
+                            "until it is started again (Start menu > CTS Announcer).", yes_no=True):
+                log.info("Quit from the tray")
+                try:
+                    icon.stop()
+                except Exception:
+                    pass
+                httpd.shutdown()
+                os._exit(0)
+        threading.Thread(target=ask, daemon=True, name="quit-ask").start()
 
     icon = pystray.Icon("CTSAnnouncer", images["red"], f"CTS Announcer {HELPER_VERSION}",
                         menu=pystray.Menu(
