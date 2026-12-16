@@ -732,6 +732,7 @@ def status():
         "machine": socket.gethostname(),
         "port": SETTINGS["port"],
         "voice_loaded": SPEAKER.ready(),
+        "piper_loaded": SPEAKER.voice is not None,
         "voice_error": SPEAKER.voice_error,
         "voice": os.path.splitext(os.path.basename(SETTINGS["voice"]))[0],
         **{k: SETTINGS[k] for k in VOICE_LIMITS},

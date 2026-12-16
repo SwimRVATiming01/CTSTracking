@@ -238,6 +238,9 @@ def problems():
         return out
     if _enabled and not h.get("voice_loaded"):
         out.append({"level": "error", "text": f"PA announcer voice not loaded: {h.get('voice_error') or 'still loading'}"})
+    if h.get("piper_loaded") is False and h.get("voice_loaded"):
+        out.append({"level": "warn", "text": "PA announcer: Piper voice not loaded, so Kokoro has no fallback: "
+                    f"{h.get('voice_error') or '?'}"})
     age = h.get("last_error_age")
     if h.get("last_error") and age is not None and age < ERROR_SHOW_SECONDS:
         out.append({"level": "warn", "text": f"PA announcer at {h.get('last_error_at')}: {h['last_error']}"})
