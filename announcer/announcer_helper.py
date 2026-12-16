@@ -100,6 +100,11 @@ VOICE_LIMITS = {                        # the settings CTSTracking may change
     "event_speed": (0.5, 2.0),
     "event_pause": (0.0, 3.0),
     "speech_volume": (0.0, 1.0),
+    # music duck timing (Peripherals > PA Announcer > Music duck)
+    "fade_down_seconds": (0.0, 30.0),
+    "fade_up_seconds": (0.0, 30.0),
+    "announce_duck_seconds": (0.0, 5.0),
+    "announce_return_seconds": (0.0, 10.0),
 }
 
 
@@ -133,10 +138,6 @@ def load_settings():
     return {
         "port": s.getint("port"),
         "duck_app": s["duck_app"].strip(),
-        "fade_down_seconds": max(0.0, s.getfloat("fade_down_seconds")),
-        "fade_up_seconds": max(0.0, s.getfloat("fade_up_seconds")),
-        "announce_duck_seconds": max(0.0, s.getfloat("announce_duck_seconds")),
-        "announce_return_seconds": max(0.0, s.getfloat("announce_return_seconds")),
         "voice": path("voice"),
         "kokoro_model": path("kokoro_model"),
         "kokoro_voices": path("kokoro_voices"),
@@ -228,6 +229,14 @@ def apply_voice(values, source):
         if v and v != SETTINGS[k]:
             SETTINGS[k] = v
             changed[k] = v
+    if any(k.endswith("_seconds") for k in changed):
+        try:
+            DUCK.fade_down = SETTINGS["fade_down_seconds"]
+            DUCK.fade_up = SETTINGS["fade_up_seconds"]
+            DUCK.announce_duck = SETTINGS["announce_duck_seconds"]
+            DUCK.announce_return = SETTINGS["announce_return_seconds"]
+        except NameError:
+            pass                   # at startup: MusicDuck is built from SETTINGS
     if changed.get("engine") == "kokoro" or "kokoro_voice" in changed:
         try:
             KOKORO.load_async()    # no-op once loaded

@@ -1068,6 +1068,23 @@ DASHBOARD_HTML = """
       <div class="obs-msg" id="ann-v-msg"></div>
     </div>
     <div class="obs-panel">
+      <div class="obs-panel-title">Music duck</div>
+      <div class="obs-row"><label>Reset fade out (s)</label><input id="ann-v-fade_down_seconds" class="obs-input obs-input-sm" type="number" step="0.5" min="0" max="30"></div>
+      <div class="obs-row"><label>Fade back in (s)</label><input id="ann-v-fade_up_seconds" class="obs-input obs-input-sm" type="number" step="0.5" min="0" max="30"></div>
+      <div class="obs-row"><label>Cut for voice (s)</label><input id="ann-v-announce_duck_seconds" class="obs-input obs-input-sm" type="number" step="0.1" min="0" max="5"></div>
+      <div class="obs-row"><label>Return after voice (s)</label><input id="ann-v-announce_return_seconds" class="obs-input obs-input-sm" type="number" step="0.5" min="0" max="10"></div>
+      <div class="obs-row">
+        <button class="obs-btn" onclick="annVoiceSave('ann-m-msg')">Save</button>
+        <button class="obs-btn" onclick="annVoiceFill(true)">Undo edits</button>
+      </div>
+      <div class="ann-help">Reset fade out: Companion Reset takes the music to silent over this long.<br>
+        Fade back in: the 7 s race clock / Music up brings it back to full over this long.<br>
+        Cut for voice: music to silent before an announcement.<br>
+        Return after voice: music back after an announcement made outside a reset break.<br>
+        Saved here, they replace the helper's announcer.ini and apply at once (helper 0.4.0+).</div>
+      <div class="obs-msg" id="ann-m-msg"></div>
+    </div>
+    <div class="obs-panel">
       <div class="obs-panel-title">Helper (music PC)</div>
       <div class="obs-status-row"><div class="obs-indicator"><span class="obs-dot off" id="ann-dot"></span><span id="ann-online" style="color:#888">--</span></div></div>
       <div class="obs-row"><label>PC</label><span id="ann-pc" style="font-size:12px;color:#e0e0e0;">&#8212;</span></div>
@@ -3123,7 +3140,8 @@ function annMusicUp() {
     .then(d => _annSet('ann-msg', d.ok ? 'Music up sent' : 'Failed: ' + d.error));
 }
 
-const ANN_VOICE_KEYS = ['event_speed', 'event_pause', 'heat_speed', 'speech_volume', 'engine', 'kokoro_voice'];
+const ANN_VOICE_KEYS = ['event_speed', 'event_pause', 'heat_speed', 'speech_volume', 'engine', 'kokoro_voice',
+                        'fade_down_seconds', 'fade_up_seconds', 'announce_duck_seconds', 'announce_return_seconds'];
 
 // Kokoro voice list comes from the helper (only the voices it actually has).
 function annKokoroVoices(list) {
@@ -3162,13 +3180,14 @@ function annVoiceFill(force) {
 document.addEventListener('input', e => { if (e.target.id && e.target.id.startsWith('ann-v-')) annVoiceEdited = true; });
 document.addEventListener('change', e => { if (e.target.id && e.target.id.startsWith('ann-v-')) annVoiceEdited = true; });
 
-function annVoiceSave() {
+function annVoiceSave(msgId) {
+  msgId = msgId || 'ann-v-msg';
   const body = new URLSearchParams();
   ANN_VOICE_KEYS.forEach(k => body.append(k, document.getElementById('ann-v-' + k).value.trim()));
   fetch('/api/announcer/voice', {method: 'POST', body: body}).then(r => r.json()).then(d => {
-    if (!d.ok) { _annSet('ann-v-msg', 'Not saved: ' + d.error); return; }
+    if (!d.ok) { _annSet(msgId, 'Not saved: ' + d.error); return; }
     annVoiceEdited = false; annVoiceSaved = d.voice;
-    _annSet('ann-v-msg', d.sent ? 'Saved and sent to the helper' : 'Saved: ' + d.error);
+    _annSet(msgId, d.sent ? 'Saved and sent to the helper' : 'Saved: ' + d.error);
     loadAnnouncerStatus();
   });
 }

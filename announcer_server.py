@@ -118,6 +118,11 @@ VOICE_LIMITS = {
     "event_speed": (0.5, 2.0),
     "event_pause": (0.0, 3.0),
     "speech_volume": (0.0, 1.0),
+    # music duck timing (helper 0.4.0+), seconds
+    "fade_down_seconds": (0.0, 30.0),
+    "fade_up_seconds": (0.0, 30.0),
+    "announce_duck_seconds": (0.0, 5.0),
+    "announce_return_seconds": (0.0, 10.0),
 }
 # Text voice settings (helper 0.4.0+): engine piper|kokoro, Kokoro voice name.
 VOICE_TEXT = {
