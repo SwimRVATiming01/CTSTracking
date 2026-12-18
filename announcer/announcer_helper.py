@@ -65,7 +65,7 @@ import winsound
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from logging.handlers import RotatingFileHandler
 
-HELPER_VERSION = "0.6.0"
+HELPER_VERSION = "0.7.0"
 
 BASE_DIR = (os.path.dirname(sys.executable) if getattr(sys, "frozen", False)
             else os.path.dirname(os.path.abspath(__file__)))
@@ -94,6 +94,8 @@ DEFAULTS = {
     "event_pause": "0.4",               # seconds of silence between the parts of an event read
     "engine": "piper",                  # piper | kokoro
     "kokoro_voice": "af_heart",         # Kokoro voice name (af_/am_ = US, bf_/bm_ = UK)
+    "output_device": "default",         # where the voice plays: default = Windows default, or a device name
+    "announce_duck": "on",              # on = cut the music while speaking; off = speak over it (testing)
     "discovery_port": "47200",          # CTSTracking's UDP discovery port
     "heartbeat_seconds": "5",
 }
@@ -115,7 +117,11 @@ VOICE_LIMITS = {                        # the settings CTSTracking may change
 VOICE_TEXT = {                          # text settings CTSTracking may change
     "engine": lambda v: v if v in ("piper", "kokoro") else None,
     "kokoro_voice": lambda v: v if v.replace("_", "").isalnum() and len(v) < 40 else None,
+    "output_device": lambda v: v if 0 < len(v) <= 100 and v.isprintable() else None,
+    "announce_duck": lambda v: v if v in ("on", "off") else None,
 }
+# Changing these doesn't change the sound of a line, so made lines still count.
+NOT_VOICE = ("output_device", "announce_duck")
 
 
 def clamp_voice(key, value):
@@ -247,7 +253,7 @@ def apply_voice(values, source):
             KOKORO.load_async()    # no-op once loaded
         except NameError:
             pass                   # at startup, before the engines exist
-    if any(not k.endswith("_seconds") for k in changed):
+    if any(not k.endswith("_seconds") and k not in NOT_VOICE for k in changed):
         try:
             SPEAKER.forget_recent()   # lines made so far no longer match the voice
         except NameError:
@@ -687,14 +693,19 @@ class Speaker:
             texts = self._jobs.get()
             try:
                 self.speaking = True
-                DUCK.announce_start()  # cut the music while the line is made
+                ducking = SETTINGS["announce_duck"] == "on"
+                if ducking:
+                    DUCK.announce_start()  # cut the music while the line is made
                 made = [self._text_wav(t) for t in texts]
                 label = " ".join(texts)
-                if not DUCK.wait_silent(DUCK.announce_duck + 2):
+                if ducking and not DUCK.wait_silent(DUCK.announce_duck + 2):
                     log.warning("Music not silent in time, announcing anyway")
-                log.info(f"Playing: {label!r}")
+                log.info(f"Playing: {label!r}" + ("" if ducking else " (over the music: announcement duck OFF)"))
+                where = "default"
                 for path, _engine in made:
-                    winsound.PlaySound(path, winsound.SND_FILENAME)
+                    where = OUTPUT.play(path)
+                if where != "default":
+                    log.info(f"Played on {where}")
                 self.last_engine = made[-1][1] if made else None
                 for t, (_path, eng) in zip(texts, made):
                     self._note(t, "played", engine=eng)
@@ -704,8 +715,79 @@ class Speaker:
                 note_error(f"Announcement failed, stayed silent: {e}")
             finally:
                 self.speaking = False
-                DUCK.announce_end(more_waiting=not self._jobs.empty())
+                if ducking:
+                    DUCK.announce_end(more_waiting=not self._jobs.empty())
                 HEARTBEAT_WAKE.set()   # dashboard shows it right away
+
+
+# ===========================================================================
+# VOICE OUTPUT
+# ===========================================================================
+
+class AudioOut:
+    """Where the voice plays. "default" = the Windows default output (as
+    before 0.7.0, with winsound). A device name = that output, through
+    sounddevice/WASAPI, so the voice can go somewhere other than the music
+    (testing: voice on the laptop speakers, Spotify on the jack). A missing
+    device falls back to the Windows default, so the voice is never lost."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self.devices = []          # [(sounddevice index, name)]
+        self.error = None
+        self.refresh()
+
+    def refresh(self):
+        """Re-read the output list (picks up a plugged-in USB adapter)."""
+        try:
+            import sounddevice as sd
+            with self._lock:
+                sd._terminate()
+                sd._initialize()
+                api = next(i for i, a in enumerate(sd.query_hostapis()) if "WASAPI" in a["name"])
+                self.devices = [(i, d["name"]) for i, d in enumerate(sd.query_devices())
+                                if d["hostapi"] == api and d["max_output_channels"] > 0]
+                self.error = None
+        except Exception as e:
+            self.devices = []
+            self.error = f"output list not available ({e})"
+            log.info(f"Voice output: {self.error}; using the Windows default")
+
+    def names(self):
+        return [n for _, n in self.devices]
+
+    def _find(self, wanted):
+        return next((i for i, n in self.devices if n.lower() == wanted.lower()), None)
+
+    def play(self, path):
+        """Play a WAV; returns where it played."""
+        wanted = SETTINGS["output_device"]
+        if wanted == "default":
+            winsound.PlaySound(path, winsound.SND_FILENAME)
+            return "default"
+        idx = self._find(wanted)
+        if idx is None:
+            self.refresh()
+            idx = self._find(wanted)
+        if idx is None:
+            note_error(f"Voice output {wanted!r} not found, played on the Windows default")
+            winsound.PlaySound(path, winsound.SND_FILENAME)
+            return "default"
+        import numpy as np
+        import sounddevice as sd
+        with wave.open(path, "rb") as w:
+            rate, ch, width = w.getframerate(), w.getnchannels(), w.getsampwidth()
+            frames = w.readframes(w.getnframes())
+        if width != 2:
+            raise RuntimeError(f"unexpected WAV sample width {width}")
+        data = np.frombuffer(frames, dtype=np.int16).reshape(-1, ch)
+        with self._lock:
+            outs = sd.query_devices(idx)["max_output_channels"]
+            if ch == 1 and outs >= 2:
+                data = np.repeat(data, 2, axis=1)       # mono voice on both sides
+            sd.play(data, rate, device=idx, blocking=True,
+                    extra_settings=sd.WasapiSettings(auto_convert=True))
+        return self.devices[[i for i, _ in self.devices].index(idx)][1]
 
 
 # ===========================================================================
@@ -775,6 +857,7 @@ DUCK = MusicDuck(SETTINGS["duck_app"], SETTINGS["fade_down_seconds"],
                  SETTINGS["announce_return_seconds"])
 KOKORO = KokoroEngine(SETTINGS["kokoro_model"], SETTINGS["kokoro_voices"])
 SPEAKER = Speaker(SETTINGS["voice"], SETTINGS["clips_dir"])
+OUTPUT = AudioOut()
 if KOKORO.available():
     KOKORO.load_async()   # loaded even if Piper is chosen, so it can be switched to at once
 
@@ -801,6 +884,8 @@ def status():
         "speaking": SPEAKER.speaking,
         "prepared": SPEAKER.prepared,
         "recent_lines": SPEAKER.recent_lines(),
+        "output_devices": OUTPUT.names(),
+        "output_error": OUTPUT.error,
         "last_error": LAST_ERROR["text"],
         "last_error_at": LAST_ERROR["at"],
         "last_error_age": round(time.time() - LAST_ERROR["time"], 1) if LAST_ERROR["time"] else None,

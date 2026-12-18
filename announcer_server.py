@@ -128,6 +128,9 @@ VOICE_LIMITS = {
 VOICE_TEXT = {
     "engine": lambda v: v if v in ("piper", "kokoro") else None,
     "kokoro_voice": lambda v: v if v.replace("_", "").isalnum() and len(v) < 40 else None,
+    # helper 0.7.0+: where the voice plays, and whether announcements cut the music
+    "output_device": lambda v: v if 0 < len(v) <= 100 and v.isprintable() else None,
+    "announce_duck": lambda v: v if v in ("on", "off") else None,
 }
 
 
@@ -255,6 +258,14 @@ def problems():
                     "action": "music_up"})
     if h.get("volume_error"):
         out.append({"level": "warn", "text": f"PA announcer music control error: {h['volume_error']}"})
+    test = []
+    if (h.get("output_device") or "default") != "default":
+        test.append(f"voice plays on {h['output_device']}, not the PA")
+    if h.get("announce_duck") == "off":
+        test.append("announcements don't cut the music")
+    if test:
+        out.append({"level": "warn", "text": "PA announcer in TEST setup: " + "; ".join(test)
+                    + " (Peripherals > PA Announcer > Voice)"})
     return out
 
 

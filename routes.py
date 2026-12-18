@@ -1051,6 +1051,14 @@ DASHBOARD_HTML = """
         </select></div>
       <div class="obs-row"><label>Kokoro voice</label>
         <select id="ann-v-kokoro_voice" class="obs-input"></select></div>
+      <div class="obs-row"><label>Voice output</label>
+        <select id="ann-v-output_device" class="obs-input"><option value="default">Windows default (PA)</option></select></div>
+      <div class="obs-row"><label>Duck music for announcements</label>
+        <select id="ann-v-announce_duck" class="obs-input">
+          <option value="on">ON (meet)</option>
+          <option value="off">OFF: speak over the music (testing)</option>
+        </select></div>
+      <div class="ann-help">For testing: voice on another output (e.g. laptop speakers) and duck OFF leaves the music playing. Both back to Windows default / ON for a meet; the banner warns until they are.</div>
       <div class="obs-row"><label>Event speed</label><input id="ann-v-event_speed" class="obs-input obs-input-sm" type="number" step="0.05" min="0.5" max="2"></div>
       <div class="obs-row"><label>Event pause (s)</label><input id="ann-v-event_pause" class="obs-input obs-input-sm" type="number" step="0.05" min="0" max="3"></div>
       <div class="obs-row"><label>Heat speed</label><input id="ann-v-heat_speed" class="obs-input obs-input-sm" type="number" step="0.05" min="0.5" max="2"></div>
@@ -3092,6 +3100,7 @@ function loadAnnouncerStatus() {
       annRenderLines(h, d.next_text);
       _annSet('ann-problem', h.last_error ? h.last_error_at + '  ' + h.last_error : '—');
       annKokoroVoices(h.kokoro_voices || []);
+      annOutputDevices(h.output_devices || []);
       _annSet('ann-label', d.label || '—');
       const L = d.lock;
       annLastLock = L;
@@ -3167,7 +3176,7 @@ function annRenderLines(h, nextText) {
 }
 
 const ANN_VOICE_KEYS = ['event_speed', 'event_pause', 'heat_speed', 'speech_volume', 'engine', 'kokoro_voice',
-                        'fade_down_seconds', 'fade_up_seconds', 'announce_duck_seconds', 'announce_return_seconds'];
+                        'output_device', 'announce_duck', 'fade_down_seconds', 'fade_up_seconds', 'announce_duck_seconds', 'announce_return_seconds'];
 
 // Kokoro voice list comes from the helper (only the voices it actually has).
 function annKokoroVoices(list) {
@@ -3180,6 +3189,29 @@ function annKokoroVoices(list) {
 }
 let annVoiceHelper = null, annVoiceSaved = null, annVoiceEdited = false;
 
+// Output list comes from the helper (0.7.0+). Values are lower case: that's how they're saved.
+function annOutputDevices(list) {
+  const sel = document.getElementById('ann-v-output_device');
+  const want = ['default'].concat(list.map(n => n.toLowerCase()));
+  const have = Array.from(sel.options).map(o => o.value);
+  if (document.activeElement === sel || want.every(v => have.includes(v))) return;
+  const cur = sel.value;
+  const esc = s => String(s).replace(/[&<>"]/g, ch => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[ch]));
+  sel.innerHTML = '<option value="default">Windows default (PA)</option>' +
+    list.map(n => '<option value="' + esc(n.toLowerCase()) + '">' + esc(n) + '</option>').join('');
+  if (cur) annSelectValue(sel, cur);
+}
+
+// Set a dropdown, adding the value if the list doesn't have it (e.g. a device that's unplugged).
+function annSelectValue(sel, v) {
+  if (v && !Array.from(sel.options).some(o => o.value === v)) {
+    const o = document.createElement('option');
+    o.value = v; o.textContent = v + (sel.id === 'ann-v-output_device' ? ' (not found)' : '');
+    sel.appendChild(o);
+  }
+  sel.value = v;
+}
+
 // Boxes show what's saved here, else what the helper reports it is using.
 // The 5 s status refresh leaves them alone while you're typing.
 function annVoiceFill(force) {
@@ -3190,9 +3222,10 @@ function annVoiceFill(force) {
     let v = annVoiceSaved && annVoiceSaved[k] != null ? annVoiceSaved[k] : h[k];
     if (v == null && k === 'heat_speed') v = h.speech_speed;   // helper before 0.3.0
     if (v == null && k === 'engine') v = 'piper';
+    if (v == null && k === 'output_device') v = 'default';
+    if (v == null && k === 'announce_duck') v = 'on';
     const box = document.getElementById('ann-v-' + k);
-    if (k === 'kokoro_voice' && v && !Array.from(box.options).some(o => o.value === v))
-      box.insertAdjacentHTML('beforeend', '<option value="' + v + '">' + v + '</option>');
+    if (k === 'kokoro_voice' || k === 'output_device') { annSelectValue(box, v); return; }
     box.value = v == null ? '' : v;
   });
   let src = annVoiceSaved ? 'Using the values saved here.' : 'Nothing saved here yet: showing the values from announcer.ini on the helper PC.';
