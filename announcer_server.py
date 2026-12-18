@@ -506,6 +506,15 @@ def plan(pool=1):
     return describe(meet["meet_id"], lock["event_id"], lock["heat"])
 
 
+def next_text(pool=1):
+    """The locked next line's text (for marking it on the dashboard), or None.
+    Never raises."""
+    try:
+        return plan(pool).get("text")
+    except Exception:
+        return None
+
+
 def describe(meet_id, event_id, heat):
     """What would be said for this event/heat.
     Returns {"kind": "line"|"heat"|None, "text", "heat", "event", "reason"}."""

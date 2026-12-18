@@ -65,7 +65,7 @@ import winsound
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from logging.handlers import RotatingFileHandler
 
-HELPER_VERSION = "0.5.1"
+HELPER_VERSION = "0.6.0"
 
 BASE_DIR = (os.path.dirname(sys.executable) if getattr(sys, "frozen", False)
             else os.path.dirname(os.path.abspath(__file__)))
@@ -247,6 +247,11 @@ def apply_voice(values, source):
             KOKORO.load_async()    # no-op once loaded
         except NameError:
             pass                   # at startup, before the engines exist
+    if any(not k.endswith("_seconds") for k in changed):
+        try:
+            SPEAKER.forget_recent()   # lines made so far no longer match the voice
+        except NameError:
+            pass                      # at startup, before the speaker exists
     VOICE_SOURCE["from"] = source
     if changed:
         log.info(f"Voice settings from {source}: {changed}")
@@ -510,6 +515,10 @@ class Speaker:
         self.last_engine = None          # engine that made the last line played
         self.speaking = False
         self.prepared = 0                # lines made ahead of time (since start)
+        # Recent lines for the dashboard, oldest first: text -> {text, state,
+        # at, engine, secs}. state: making / ready / failed / played.
+        self.recent = {}
+        self._recent_lock = threading.Lock()
         os.makedirs(self._cache_dir("piper"), exist_ok=True)
         threading.Thread(target=self._load, daemon=True, name="voice").start()
         threading.Thread(target=self._player, daemon=True, name="player").start()
@@ -627,15 +636,43 @@ class Speaker:
         if not text or not self.ready():
             return
 
+        with self._recent_lock:
+            if (self.recent.get(text) or {}).get("state") in ("making", "ready"):
+                return             # already made (or being made): nothing new
+        self._note(text, "making")
+
         def run():
             try:
                 t = time.time()
                 path, engine = self._text_wav(text)
                 self.prepared += 1
+                self._note(text, "ready", engine=engine, secs=round(time.time() - t, 2))
                 log.info(f"Prepared ({engine}, {time.time() - t:.2f}s): {text!r}")
             except Exception as e:
+                self._note(text, "failed")
                 log.info(f"Prepare failed for {text!r}: {e}")
         threading.Thread(target=run, daemon=True, name="prepare").start()
+
+    def _note(self, text, state, **extra):
+        """Record a line's state for the dashboard (keeps the last 6) and
+        send a heartbeat now so the change shows right away."""
+        with self._recent_lock:
+            item = self.recent.pop(text, {})
+            item.update(extra, text=text, state=state, at=time.strftime("%H:%M:%S"))
+            self.recent[text] = item
+            while len(self.recent) > 6:
+                self.recent.pop(next(iter(self.recent)))
+        HEARTBEAT_WAKE.set()
+
+    def forget_recent(self):
+        """Voice settings changed: the lines made so far no longer match."""
+        with self._recent_lock:
+            self.recent.clear()
+        HEARTBEAT_WAKE.set()
+
+    def recent_lines(self):
+        with self._recent_lock:
+            return list(self.recent.values())
 
     def _enqueue(self, job):
         try:
@@ -659,6 +696,8 @@ class Speaker:
                 for path, _engine in made:
                     winsound.PlaySound(path, winsound.SND_FILENAME)
                 self.last_engine = made[-1][1] if made else None
+                for t, (_path, eng) in zip(texts, made):
+                    self._note(t, "played", engine=eng)
                 self.last_spoken = {"text": label, "at": time.strftime("%H:%M:%S"),
                                     "engine": self.last_engine}
             except Exception as e:
@@ -761,6 +800,7 @@ def status():
         "kokoro_voices": KOKORO.voices,
         "speaking": SPEAKER.speaking,
         "prepared": SPEAKER.prepared,
+        "recent_lines": SPEAKER.recent_lines(),
         "last_error": LAST_ERROR["text"],
         "last_error_at": LAST_ERROR["at"],
         "last_error_age": round(time.time() - LAST_ERROR["time"], 1) if LAST_ERROR["time"] else None,

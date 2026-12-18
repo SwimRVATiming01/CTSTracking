@@ -1092,6 +1092,7 @@ DASHBOARD_HTML = """
       <div class="obs-row"><label>Music</label><span id="ann-music" style="font-size:12px;color:#e0e0e0;">&#8212;</span></div>
       <div class="obs-row"><label>State</label><span id="ann-state" style="font-size:12px;color:#e0e0e0;">&#8212;</span></div>
       <div class="obs-row"><label>Engine</label><span id="ann-engine" style="font-size:12px;color:#e0e0e0;">&#8212;</span></div>
+      <div class="obs-row" style="align-items:flex-start;"><label>Lines</label><div id="ann-lines" style="font-size:12px;color:#e0e0e0;line-height:1.5;">&#8212;</div></div>
       <div class="obs-row"><label>Last spoken</label><span id="ann-spoken" style="font-size:12px;color:#e0e0e0;">&#8212;</span></div>
       <div class="obs-row"><label>Last problem</label><span id="ann-problem" style="font-size:12px;color:#ffb36b;">&#8212;</span></div>
       <div class="ann-help">Its log: Logs page, "PA announcer helper" tab.</div>
@@ -3088,6 +3089,7 @@ function loadAnnouncerStatus() {
         eng += ', ' + (h.prepared || 0) + ' line(s) made ahead';
       } else if (h.online) eng = 'Piper (helper v' + h.helper_version + ': update to 0.4.0 for Kokoro)';
       _annSet('ann-engine', eng);
+      annRenderLines(h, d.next_text);
       _annSet('ann-problem', h.last_error ? h.last_error_at + '  ' + h.last_error : '—');
       annKokoroVoices(h.kokoro_voices || []);
       _annSet('ann-label', d.label || '—');
@@ -3138,6 +3140,30 @@ function annManualLock() {
 function annMusicUp() {
   fetch('/api/announcer/music_up', {method: 'POST'}).then(r => r.json())
     .then(d => _annSet('ann-msg', d.ok ? 'Music up sent' : 'Failed: ' + d.error));
+}
+
+// Recent lines the helper made/played, newest first; the locked next line is marked.
+function annRenderLines(h, nextText) {
+  const box = document.getElementById('ann-lines');
+  if (!box) return;
+  if (!h.online || !Array.isArray(h.recent_lines)) {
+    box.textContent = h.online ? 'Update helper to 0.6.0 to see lines' : '—';
+    return;
+  }
+  const COLORS = {making: '#ffb74d', ready: '#6bff6b', played: '#888', failed: '#f44336'};
+  const esc = s => String(s).replace(/[&<>"]/g, ch => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[ch]));
+  const items = h.recent_lines.slice().reverse();
+  let html = items.map(it => {
+    const isNext = nextText && it.text === nextText;
+    const info = it.state === 'ready' && it.secs != null ? ' ' + it.secs + 's' : '';
+    return '<div' + (isNext ? ' style="font-weight:bold;"' : '') + '>' +
+      '<span style="color:#888">' + esc(it.at) + '</span> ' +
+      '<span style="color:' + (COLORS[it.state] || '#e0e0e0') + '">' + esc(it.state) + info + '</span> ' +
+      esc(it.text) + (isNext ? ' <span style="color:#4fc3f7">◀ next</span>' : '') + '</div>';
+  }).join('');
+  if (nextText && !items.some(it => it.text === nextText))
+    html = '<div style="color:#ffb74d">Next not made yet: ' + esc(nextText) + '</div>' + html;
+  box.innerHTML = html || 'None yet';
 }
 
 const ANN_VOICE_KEYS = ['event_speed', 'event_pause', 'heat_speed', 'speech_volume', 'engine', 'kokoro_voice',
@@ -4789,6 +4815,7 @@ def api_announcer_status():
         "last": announcer_server.last_announcement(),
         "lock": announcer_server.get_lock(),
         "label": announcer_server.label_word(1),
+        "next_text": announcer_server.next_text(1),
         "voice": announcer_server.voice_settings(),
         "problems": announcer_server.problems(),
     })
