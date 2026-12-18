@@ -1088,7 +1088,7 @@ DASHBOARD_HTML = """
       <div class="obs-panel-title">Helper (music PC)</div>
       <div class="obs-status-row"><div class="obs-indicator"><span class="obs-dot off" id="ann-dot"></span><span id="ann-online" style="color:#888">--</span></div></div>
       <div class="obs-row"><label>PC</label><span id="ann-pc" style="font-size:12px;color:#e0e0e0;">&#8212;</span></div>
-      <div class="obs-row"><label>Voice</label><span id="ann-voice" style="font-size:12px;color:#e0e0e0;">&#8212;</span></div>
+      <div class="obs-row"><label>Backup voice (Piper)</label><span id="ann-voice" style="font-size:12px;color:#e0e0e0;">&#8212;</span></div>
       <div class="obs-row"><label>Music</label><span id="ann-music" style="font-size:12px;color:#e0e0e0;">&#8212;</span></div>
       <div class="obs-row"><label>State</label><span id="ann-state" style="font-size:12px;color:#e0e0e0;">&#8212;</span></div>
       <div class="obs-row"><label>Engine</label><span id="ann-engine" style="font-size:12px;color:#e0e0e0;">&#8212;</span></div>

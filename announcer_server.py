@@ -450,8 +450,10 @@ def _prepare_async(meet_id, rows):
     """Ask the helper to make these heats' lines now (during the race), so
     Announce plays a ready-made file -- Kokoro takes ~2 s for an event line.
     Background thread: a Reset or race-clock request never waits on it.
-    A wrong guess costs nothing (the file is just kept)."""
-    if not _enabled or not helper_status()["online"]:
+    A wrong guess costs nothing (the file is just kept).
+    Runs even with the announcer switched off, so lines are ready the moment
+    it is switched on (the helper makes files only, no sound)."""
+    if not helper_status()["online"]:
         return
     texts = []
     for r in rows:
