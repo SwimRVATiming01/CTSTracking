@@ -739,6 +739,8 @@ def _check_cross_pool(rows, event_number, heat_number, d5_pool, gen_pool_of, fil
         gp = gen_pool_of(r)
         if gp is not None and gp != d5_pool and str(r["event_id"]) == str(event_number) \
                 and str(r["heat"]) == str(heat_number):
+            if str(event_number) == "999":
+                return True  # warmup/test event reused by every pool: hold quietly, no banner
             _note_pool_mismatch(
                 f"{filename} (Dolphin5 Pool {d5_pool}) has event {event_number} heat {heat_number}, "
                 f"but that race came from GEN7 Pool {gp}. Companion and Dolphin5 pool settings "
@@ -963,6 +965,8 @@ def ingest_gen_file(filepath, machine_id_hint=None):
 
     race_id = _write_race_log_from_gen(gen_data, race_num, file_time, active["meet_id"], filename,
                                        source_machine=machine_id_hint)
+    import heat_selfcheck   # log-only check of the Streamline letter rule
+    heat_selfcheck.check_gen(gen_data.get("event_id"), gen_data.get("heat"), gen_data.get("round"))
     _link_quietly(active["meet_id"])
     matched = _attempt_dolphin_correlation(race_id, file_time)
     _attempt_dolphin5_correlation(race_id, file_time, machine_id_hint,
@@ -1664,6 +1668,8 @@ def _attempt_dolphin5_correlation(race_log_id, cts_file_time, gen_folder=None, e
             for p in rows:
                 pp = _pool_of(p["source_machine"], "dolphin5")
                 if pp is not None and pp != gen_pool and labelled(p):
+                    if str(event_id) == "999":
+                        break  # warmup/test event reused by every pool: no banner
                     _note_pool_mismatch(
                         f"GEN7 Pool {gen_pool} race event {event_id} heat {heat} has its Dolphin5 file "
                         f"{p['filename']} on Dolphin5 Pool {pp}. Companion and Dolphin5 pool settings "
