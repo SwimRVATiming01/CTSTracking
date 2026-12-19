@@ -881,9 +881,26 @@ def get_race_dashboard(meet_id, session=None, db_path=None, include_hidden=False
         with get_conn() as conn:
             rows = [dict(r) for r in conn.execute(query, params).fetchall()]
 
+    sr_ordered = _has_session_report_entries(meet_id, db_path)
+    if sr_ordered:
+        # Session-Report-first meet: heat_order already holds the printed
+        # order across every day. session_start (used by the dashboard to
+        # order session groups) becomes each session's first position, so a
+        # multi-day report isn't grouped by time of day.
+        first = {}
+        for r in rows:
+            o = r.get("heat_order") or 0
+            first[r.get("session")] = min(first.get(r.get("session"), o), o)
+        for r in rows:
+            r["session_start"] = "%06d" % first[r.get("session")]
+        rows.sort(key=lambda r: (r["session_start"], r.get("heat_order") or 0))
+
     if get_time_source() == "sessionreport":
         _apply_session_report_cascade(rows)
-        _resort_by_effective_start(rows)
+        # Meets imported Session-Report-first already store the Session
+        # Report's order (2026-12-19); only older meets get the time re-sort.
+        if not sr_ordered:
+            _resort_by_effective_start(rows)
 
     if not include_hidden:
         rows = [r for r in rows if not r.get("hidden") or r.get("race_log_id") is not None]
@@ -1915,6 +1932,22 @@ def _apply_session_report_cascade(rows):
         r["time_from_session_report"] = True
         if r.get("delta_minutes") is not None:
             r["delta_minutes"] = round(r["delta_minutes"] - offset, 2)
+
+
+def _has_session_report_entries(meet_id, db_path=None):
+    try:
+        if db_path:
+            c = sqlite3.connect(db_path)
+            try:
+                return c.execute("SELECT 1 FROM session_report_entries WHERE meet_id=? LIMIT 1",
+                                 (meet_id,)).fetchone() is not None
+            finally:
+                c.close()
+        with get_conn() as conn:
+            return conn.execute("SELECT 1 FROM session_report_entries WHERE meet_id=? LIMIT 1",
+                                (meet_id,)).fetchone() is not None
+    except Exception:
+        return False
 
 
 def _resort_by_effective_start(rows):

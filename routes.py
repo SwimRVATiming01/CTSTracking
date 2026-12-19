@@ -735,7 +735,7 @@ DASHBOARD_HTML = """
     <h3>Schedule</h3>
     <div class="settings-row">
       <button class="sched-toggle-btn" id="btn-toggle-session" onclick="toggleSessionGrouping()">Session Grouping: ON</button>
-      <button class="sched-toggle-btn" id="btn-toggle-sort" onclick="toggleSortMode()">Sort: Wall Time</button>
+      <button class="sched-toggle-btn" id="btn-toggle-sort" onclick="toggleSortMode()">Sort: Session Report</button>
       <button class="sched-toggle-btn" id="btn-toggle-time-source" onclick="toggleTimeSource()">Projected Time: Meet Program</button>
       <button class="sched-toggle-btn" id="btn-toggle-follow" onclick="toggleFollowPool()">Auto-Scroll: Off</button>
     </div>
@@ -1187,7 +1187,8 @@ let lastSession = null;
 // Schedule tab display toggles — persisted so a page reload mid-meet keeps
 // your last choice instead of resetting.
 let sessionGroupingOn = localStorage.getItem('sched_session_grouping') !== 'off';
-let sortMode = localStorage.getItem('sched_sort_mode') || 'walltime'; // 'walltime' | 'eventheat'
+// 'schedule' = server order (Session Report order when one is loaded) | 'walltime' = by projected time | 'eventheat'
+let sortMode = localStorage.getItem('sched_sort_mode_v2') || 'schedule';
 let timeSource = 'meetprogram'; // server-wide setting, refreshed from /api/dashboard ('meetprogram' | 'sessionreport')
 // Auto-scroll is per screen (localStorage), never shared between users.
 let followPool = localStorage.getItem('sched_follow_pool') || 'off'; // 'off' | '1' | '2'
@@ -1210,7 +1211,12 @@ function compareRows(a, b) {
     const diff = sessionNum(a.session) - sessionNum(b.session);
     if (diff !== 0) return diff;
   }
-  if (sortMode === 'walltime') return a.heat_order - b.heat_order;
+  if (sortMode === 'schedule') return a.heat_order - b.heat_order;
+  if (sortMode === 'walltime') {
+    const ta = a.effective_start || a.projected_start || '99:99', tb = b.effective_start || b.projected_start || '99:99';
+    if (ta !== tb) return ta < tb ? -1 : 1;
+    return a.heat_order - b.heat_order;
+  }
   const evDiff = (parseFloat(a.event_id) || 0) - (parseFloat(b.event_id) || 0);
   if (evDiff !== 0) return evDiff;
   return (parseFloat(a.heat) || 0) - (parseFloat(b.heat) || 0);
@@ -1225,7 +1231,7 @@ function updateScheduleToggleButtons() {
     sBtn.classList.toggle('off', !sessionGroupingOn);
   }
   if (oBtn) {
-    oBtn.textContent = 'Sort: ' + (sortMode === 'walltime' ? 'Wall Time' : 'Event/Heat');
+    oBtn.textContent = 'Sort: ' + ({schedule: 'Session Report', walltime: 'Wall Time', eventheat: 'Event/Heat'}[sortMode] || 'Session Report');
   }
   if (tBtn) {
     tBtn.textContent = 'Projected Time: ' + (timeSource === 'meetprogram' ? 'Meet Program' : 'Session Report');
@@ -1289,8 +1295,8 @@ function toggleSessionGrouping() {
 }
 
 function toggleSortMode() {
-  sortMode = sortMode === 'walltime' ? 'eventheat' : 'walltime';
-  localStorage.setItem('sched_sort_mode', sortMode);
+  sortMode = {schedule: 'walltime', walltime: 'eventheat', eventheat: 'schedule'}[sortMode] || 'schedule';
+  localStorage.setItem('sched_sort_mode_v2', sortMode);
   updateScheduleToggleButtons();
   renderScheduleRows();
 }

@@ -323,7 +323,7 @@ def reconcile_schedule(meet_id, program_batch=None):
     flags = []
     with get_write_conn() as conn:
         entries = [dict(r) for r in conn.execute(
-            "SELECT * FROM session_report_entries WHERE meet_id=? ORDER BY session_order",
+            "SELECT rowid AS _pos, * FROM session_report_entries WHERE meet_id=? ORDER BY session_order, rowid",
             (meet_id,))]
         if not entries:
             _order_new_rows(conn, meet_id)
@@ -445,39 +445,33 @@ def _num(v, default=9999):
 
 
 def _order_all_rows(conn, meet_id, entries):
-    """heat_order = (day, time, event, heat). A heat without a Meet Program
-    time is placed by its Session Report entry: entry start + spacing, the
-    spacing being the gap to the session's next entry spread over its heats."""
-    by_key = {}
-    sess_starts = {}
+    """heat_order = Session Report order (2026-12-19, user): session as
+    printed, then each event's printed position in its session, then heat.
+    Meet Program times never move rows (they can be wrong, e.g. every event
+    starting at the session start). Rows with no entry of their own keep
+    their place: extra heats follow their round's last entry, manual (Add
+    Heat) rows follow the row they came after, strays go last. Time order
+    stays available as the dashboard's per-screen Sort: Wall Time."""
+    pos = {}            # (session, event_id) -> (session rank, position in file)
+    sess_rank = {}
     for e in entries:
-        sess_starts.setdefault(e["session"], []).append(_hhmm(e["starts_at"]))
-        cls = _round_class(e["round"])
-        for h in _entry_heats(e):
-            by_key[(e["event_id"], cls, h)] = e
-    day_of_session = {e["session"]: e["day"] for e in entries}
-
-    def spacing(e):
-        st = _hhmm(e["starts_at"])
-        later = sorted(t for t in sess_starts.get(e["session"], []) if t is not None and st is not None and t > st)
-        if later and e["heats"]:
-            return max(0.5, min(10.0, (later[0] - st) / e["heats"]))
-        return DEFAULT_HEAT_MINUTES
-
-    rows = [dict(r) for r in conn.execute("SELECT * FROM schedule WHERE meet_id=?", (meet_id,))]
-
-    def key(r):
-        e = by_key.get(_row_key(r))
-        day = (e["day"] if e else day_of_session.get(r["session"])) or 99
-        t = _hhmm(r["projected_start"])
-        if t is None and e is not None and _hhmm(e["starts_at"]) is not None:
-            t = _hhmm(e["starts_at"]) + (_num(r["heat"], 1) - (e["first_heat"] or 1)) * spacing(e)
-        if t is None:
-            t = 99999
-        return (day, t, _num(r["event_id"]), _num(r["heat"]), r["id"])
-
-    for i, r in enumerate(sorted(rows, key=key), start=1):
-        conn.execute("UPDATE schedule SET heat_order=? WHERE id=?", (i, r["id"]))
+        sess_rank.setdefault(e["session"], len(sess_rank))
+        pos.setdefault((e["session"], e["event_id"]), (sess_rank[e["session"]], e["_pos"]))
+    rows = [dict(r) for r in conn.execute(
+        "SELECT * FROM schedule WHERE meet_id=? ORDER BY heat_order, id", (meet_id,))]
+    keyed, prev = [], (10**6, 0, 0)
+    for n, r in enumerate(rows):
+        p = pos.get((r["session"], r["event_id"])) if r.get("row_source") != "manual" else None
+        if p is not None:
+            k = (p[0], p[1], _num(r["heat"]), 0, n)
+            prev = k[:3]
+        elif r["session"] == STRAY_SESSION:
+            k = (10**6, _num(r["event_id"]), _num(r["heat"]), 0, n)
+        else:
+            k = (prev[0], prev[1], prev[2], 1, n)    # glued after the row it followed
+        keyed.append((k, r["id"]))
+    for i, (_, rid) in enumerate(sorted(keyed), start=1):
+        conn.execute("UPDATE schedule SET heat_order=? WHERE id=?", (i, rid))
 
 
 def _order_new_rows(conn, meet_id):
