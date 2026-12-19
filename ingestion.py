@@ -292,7 +292,7 @@ def import_schedule(filepath, meet_id, session_override=None, append=False):
 # SESSION-REPORT-FIRST RECONCILE (2026-12-15)
 # ---------------------------------------------------------------------------
 STRAY_SESSION = "Not in Session Report"
-FLAG_EXTRA   = "Extra heat: Meet Program has more heats than the Session Report"
+FLAG_EXTRA   = "Extra heat: Meet Program has more heats than the Session Report (hidden)"
 FLAG_MISSING = "Missing from the latest Meet Program (hidden)"
 FLAG_STRAY   = "Event/round not in the Session Report"
 DEFAULT_HEAT_MINUTES = 2.5   # spacing for heats with no Meet Program time
@@ -309,7 +309,8 @@ def reconcile_schedule(meet_id, program_batch=None):
       - every heat of every Session Report entry exists (created if needed),
         in that entry's session; heat 1 of the entry carries its start time
       - program heats past the Session Report's count stay, in the round's
-        last session, flagged FLAG_EXTRA
+        last session, hidden (auto_hidden) and flagged FLAG_EXTRA (rule C,
+        2026-12-17: rows = higher count, extras beyond the lower count hidden)
       - heats whose event/round the Session Report lacks go to STRAY_SESSION,
         flagged FLAG_STRAY
       - heats of an entry the newest program covers but doesn't list are
@@ -374,9 +375,12 @@ def reconcile_schedule(meet_id, program_batch=None):
                 sess, flag = le["session"], FLAG_EXTRA
             else:
                 sess, flag = STRAY_SESSION, FLAG_STRAY
+            hide = 1 if flag == FLAG_EXTRA else 0
             try:
-                conn.execute("UPDATE schedule SET session=?, sr_round=?, import_flag=? WHERE id=?",
-                             (sess, le["round"] if le else None, flag, row["id"]))
+                conn.execute("UPDATE schedule SET session=?, sr_round=?, import_flag=?, "
+                             "hidden=CASE WHEN ?=1 THEN 1 ELSE hidden END, "
+                             "auto_hidden=CASE WHEN ?=1 THEN 1 ELSE auto_hidden END WHERE id=?",
+                             (sess, le["round"] if le else None, flag, hide, hide, row["id"]))
             except Exception:
                 conn.execute("UPDATE schedule SET import_flag=? WHERE id=?", (flag, row["id"]))
             flags.append({"event_id": key[0], "heat": key[2], "session": sess, "flag": flag})
@@ -417,8 +421,7 @@ def reconcile_schedule(meet_id, program_batch=None):
                              (FLAG_MISSING, r["id"]))
                 flags = [f for f in flags if not (f["event_id"] == k[0] and str(f["heat"]) == k[2])]
                 flags.append({"event_id": k[0], "heat": k[2], "session": r["session"], "flag": FLAG_MISSING})
-            elif r["auto_hidden"]:
-                conn.execute("UPDATE schedule SET hidden=0, auto_hidden=0 WHERE id=?", (r["id"],))
+            # (rule C: an extra heat the newest program still lists stays hidden)
 
         _order_all_rows(conn, meet_id, entries)
     for f in flags:
