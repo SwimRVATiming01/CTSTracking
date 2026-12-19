@@ -964,6 +964,11 @@ def ingest_gen_file(filepath, machine_id_hint=None):
                                        source_machine=machine_id_hint)
     import heat_selfcheck   # log-only check of the Streamline letter rule
     heat_selfcheck.check_gen(gen_data.get("event_id"), gen_data.get("heat"), gen_data.get("round"))
+    try:
+        import heat_resolve_log   # step 5, log only: remember this pool's round
+        heat_resolve_log.note_gen(_pool_of(machine_id_hint, "gen"), gen_data.get("round"))
+    except Exception:
+        pass
     _link_quietly(active["meet_id"])
     matched = _attempt_dolphin_correlation(race_id, file_time)
     _attempt_dolphin5_correlation(race_id, file_time, machine_id_hint,

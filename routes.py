@@ -4275,6 +4275,9 @@ def api_companion_set_heat_p1():
         return jsonify({"status": "ignored", "reason": "unresolved $NA"}), 200
     companion_state.set_heat(1, event, heat)
     log.info(f"Companion P1 heat set: Event={event} Heat={heat}")
+    import heat_resolve_log   # step 5, log only
+    threading.Thread(target=heat_resolve_log.check_companion,
+                     args=(get_active_meet(), 1, event, heat), daemon=True).start()
     return jsonify({"status": "ok", "pool": 1, "event_id": event, "heat": heat})
 
 
@@ -4302,6 +4305,9 @@ def api_companion_set_heat_p2():
         return jsonify({"status": "ignored", "reason": "unresolved $NA"}), 200
     companion_state.set_heat(2, event, heat)
     log.info(f"Companion P2 heat set: Event={event} Heat={heat}")
+    import heat_resolve_log   # step 5, log only
+    threading.Thread(target=heat_resolve_log.check_companion,
+                     args=(get_active_meet(), 2, event, heat), daemon=True).start()
     return jsonify({"status": "ok", "pool": 2, "event_id": event, "heat": heat})
 
 
