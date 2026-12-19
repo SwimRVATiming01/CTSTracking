@@ -3470,6 +3470,9 @@ function updateHeaderHeight() {
 }
 updateHeaderHeight();
 window.addEventListener('resize', updateHeaderHeight);
+// Re-measure whenever the sticky header changes size on its own (e.g. the
+// "Today ends" line or a banner appearing after load) -- 2026-12-19.
+if (window.ResizeObserver) new ResizeObserver(updateHeaderHeight).observe(document.getElementById('sticky-top'));
 
 function loadVersion() {
   fetch('/api/version')
