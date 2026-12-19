@@ -512,9 +512,8 @@ DASHBOARD_HTML = """
     <div class="title-block">
       <h1>CTS TRACKER</h1>
       <span class="meet-name" id="meet-name">Loading...</span>
-      <!-- Whole-meet final-heat ETA hidden 2026-12-13; to return as an end-of-day ETA after
-           the session report rebuild. Inline style wins over the .show class. -->
-      <div id="eta-bar" style="display:none"></div>
+      <!-- End of TODAY's sessions (step 6, 2026-12-19): grey label, white time, colored delta. -->
+      <div id="eta-bar"></div>
     </div>
     <!-- Pool 1/2 Last/Current/Next boxes hidden 2026-12-13 (unused; current/next are
          highlighted in the table). Still filled in by loadDashboard -- remove the
@@ -1779,12 +1778,18 @@ function loadDashboard() {
         document.getElementById('meet-name').textContent = raw.replace(/\s*-\s*\d{1,2}\/\d{1,2}\/\d{4}\s+to\s+\d{1,2}\/\d{1,2}\/\d{4}\s*$/, '');
       }
 
-      // Final Heat ETA bar
-      const eta = data.final_eta;
+      // End-of-day ETA (last heat start of today's sessions)
+      const eta = data.day_eta;
       const etaBar = document.getElementById('eta-bar');
       if (eta && eta.time) {
-        etaBar.textContent = 'Final Heat Start: ' + etaText(eta);
-        etaBar.style.color = etaColor(eta.avg_delta);
+        const dayTxt = eta.days > 1 ? ' (Day ' + eta.day + ' of ' + eta.days + ')' : '';
+        let html = '<span style="color:#888">Today ends ~</span> <span style="color:#fff">' + eta.time + '</span>';
+        if (eta.avg_delta !== null && eta.avg_delta !== undefined) {
+          const sign = eta.avg_delta > 0 ? '+' : '';
+          html += ' <span style="color:' + etaColor(eta.avg_delta) + '">' + sign + eta.avg_delta + ' min</span>';
+        }
+        etaBar.innerHTML = html + '<span style="color:#888">' + dayTxt + '</span>';
+        etaBar.title = "Projected start of the last heat in today's sessions, shifted by how far ahead/behind the latest heat ran.";
         etaBar.classList.add('show');
       } else {
         etaBar.classList.remove('show');
@@ -3542,6 +3547,59 @@ def _compute_final_eta(rows):
     }
 
 
+def _compute_day_eta(meet, rows):
+    """Step 6 (2026-12-19): ETA for the last start of TODAY's sessions
+    (latest heat time or Session Report event start), shifted by the latest
+    run heat's delta.
+    Today's Day of Meet comes from the dates at the end of the meet title
+    ("... - 12/10/2026 to 12/13/2026", day N = first date + N-1) and each
+    session's "Day of Meet" in the Session Report. None (header line hidden)
+    when there is no Session Report, no dates, or today isn't a meet day."""
+    try:
+        import heat_resolve_log
+        from datetime import date as _date
+        dates = heat_resolve_log.meet_dates((meet or {}).get("meet_name"))
+        if not dates or not (dates[0] <= _date.today() <= dates[1]):
+            return None
+        day = (_date.today() - dates[0]).days + 1
+        with database.get_conn() as conn:
+            entries = [dict(r) for r in conn.execute(
+                "SELECT session, starts_at FROM session_report_entries WHERE meet_id=? AND day=?",
+                (meet["meet_id"], day))]
+        sessions = {e["session"] for e in entries}
+        if not sessions:
+            return None
+        today_rows = [r for r in rows if r.get("session") in sessions]
+
+        def mins(t):
+            try:
+                h, m = str(t).split(":")[:2]
+                return int(h) * 60 + int(m)
+            except (ValueError, AttributeError):
+                return None
+        # Latest known time today: any heat's time, or a Session Report event
+        # start (unseeded finals have no Meet Program times yet).
+        times = [mins(r.get("effective_start")) for r in today_rows] + \
+                [mins(r.get("session_report_start")) for r in today_rows] + \
+                [mins(e["starts_at"]) for e in entries]
+        times = [t for t in times if t is not None]
+        if not times:
+            return None
+        last = max(times)
+        run = [r for r in today_rows if r.get("delta_minutes") is not None]
+        delta = round(max(run, key=lambda r: r["heat_order"])["delta_minutes"], 1) if run else None
+        end = last + (delta or 0)
+        eta = {"time": datetime.strptime("%02d:%02d" % ((int(round(end)) // 60) % 24, int(round(end)) % 60),
+                                         "%H:%M").strftime("%I:%M %p").lstrip("0"),
+               "projected": "%02d:%02d" % (last // 60, last % 60), "avg_delta": delta}
+        eta["day"] = day
+        eta["days"] = (dates[1] - dates[0]).days + 1
+        return eta
+    except Exception as e:
+        log.debug(f"Day ETA failed: {e}")
+        return None
+
+
 # ===========================================================================
 # ROUTES — DASHBOARD
 # ===========================================================================
@@ -3636,6 +3694,7 @@ def api_dashboard():
         "rows":        rows,
         "pending":     get_pending_summary(),
         "final_eta":   _compute_final_eta(rows),
+        "day_eta":     _compute_day_eta(meet, rows),
         "session_etas": session_etas,
         "companion_p1": companion_p1,
         "companion_p2": companion_p2,
