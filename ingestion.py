@@ -1329,6 +1329,13 @@ def approve_schedule(mode="update", scrub_races=None, append=None):
     meet_name = pending["meet_name"] or "Unknown Meet"
     meet_date = pending["meet_date"]
     active = get_active_meet()
+    # Step 5 (log-only) per-pool memory belongs to the old schedule: forget it.
+    # Meets on the same day share a meet_id, so it can't tell them apart itself.
+    try:
+        import heat_resolve_log
+        heat_resolve_log.reset()
+    except Exception:
+        pass
 
     # Pre-action exports — always, before any changes
     if active:

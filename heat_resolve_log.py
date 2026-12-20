@@ -28,11 +28,20 @@ from datetime import date, datetime
 log = logging.getLogger("cts_tracker")
 
 GEN_ROUND_MAX_AGE = 60 * 60     # seconds a pool's last .gen round stays usable
+SESSION_MAX_AGE = 60 * 60       # seconds a pool's remembered session stays usable
 
 _lock = threading.Lock()
 _gen_round = {}      # pool -> ("P"|"F", time)
-_pool_session = {}   # pool -> session of the pool's last resolved heat (new rules)
+_pool_session = {}   # pool -> (session, time) of the pool's last DECIDED heat (new rules)
 _last_key = {}       # pool -> (meet_id, event, heat) last logged
+
+
+def reset():
+    """A schedule was imported (New meet / Update): forget per-pool memory."""
+    with _lock:
+        _gen_round.clear()
+        _pool_session.clear()
+        _last_key.clear()
 
 
 def note_gen(pool, round_code):
@@ -102,7 +111,8 @@ def pick(event_id, heat, rows, pool, session_day, today_day, now_min):
 
     with _lock:
         g = _gen_round.get(pool)
-        sess = _pool_session.get(pool)
+        s = _pool_session.get(pool)
+    sess = s[0] if s and time.time() - s[1] <= SESSION_MAX_AGE else None
     if g and time.time() - g[1] <= GEN_ROUND_MAX_AGE:
         narrow("gen7-round", lambda r: _cls(r) == g[0])
     if sess and len(cands) > 1:
@@ -140,9 +150,13 @@ def check_companion(meet, pool, event_id, heat):
         today_day = (date.today() - dates[0]).days + 1 if dates and dates[0] <= date.today() <= dates[1] else None
         now = datetime.now()
         new, used = pick(event_id, heat, rows, pool, session_day, today_day, now.hour * 60 + now.minute)
-        if new:
+        # Learn the pool's session only from a real choice between rows. A heat
+        # with one possible row teaches nothing: stepping past the last finals
+        # heat (1/3 with a 2-heat final) lands on a PRELIMS row and used to
+        # drag the next numeric heats back to prelims (2026-12-19, 16:03).
+        if new and used:
             with _lock:
-                _pool_session[pool] = new.get("session")
+                _pool_session[pool] = (new.get("session"), time.time())
         same = bool(current and new and current.get("schedule_id") == new.get("schedule_id"))
         if not used and same:
             return   # one candidate only: nothing to compare
