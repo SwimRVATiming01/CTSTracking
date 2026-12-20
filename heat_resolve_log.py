@@ -157,6 +157,8 @@ def check_companion(meet, pool, event_id, heat):
         if new and used:
             with _lock:
                 _pool_session[pool] = (new.get("session"), time.time())
+        if not current and not new:
+            return   # heat not on the schedule (e.g. 22/6 past a 5-heat event): both agree, nothing to log
         same = bool(current and new and current.get("schedule_id") == new.get("schedule_id"))
         if not used and same:
             return   # one candidate only: nothing to compare
